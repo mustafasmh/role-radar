@@ -65,18 +65,20 @@ Each application can contain:
 
 **Frontend**
 
-- [Add frontend framework]
-- HTML / CSS / JavaScript
-- [Add UI library if applicable]
+- React 19
+- HTML / CSS
+- Vite
 
 **Backend**
 
-- [Add backend framework]
-- REST API
+- Python / Flask
+- JSON REST API
+- JavaScript API calls from React
 
 **Database**
 
-- [Add database]
+- SQLite for local development
+- Schema compatible with migration to Supabase/Postgres
 
 **AI**
 
@@ -89,35 +91,75 @@ Each application can contain:
 - VS Code
 - GitHub Copilot
 
-## ApplyTrack Flask App
+## Run locally
 
-The first working version of the application tracker is a small Flask app using
-SQLite directly and Jinja templates. It supports adding, editing, updating the
-status of, and deleting job applications from the dashboard.
+### Requirements
 
-### Run locally
+- Python 3
+- Node.js and npm
+- A Gemini API key for AI-generated drafts
 
-```bash
-python3 -m pip install -r requirements.txt
+### Install
+
+From the project directory, create and activate a Python virtual environment,
+install the backend dependencies, and add your Gemini key to `.env`:
+
+```sh
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
 cp .env.example .env
-# Add your Gemini API key to .env
-python3 app.py
 ```
 
-Then open `http://127.0.0.1:5000`. The SQLite database is created at
-`instance/applytrack.sqlite3` the first time the app starts.
+Edit `.env` and replace the example value with your key:
 
-Open **Settings** to save your resume text. From an application's edit page,
-use **Generate draft** to create a tailored cover letter and 3-5 resume bullet
-suggestions with Gemini. The app stops at startup with a clear error if
-`GEMINI_API_KEY` is missing.
+```env
+GEMINI_API_KEY=your-gemini-api-key
+```
+
+Install the frontend dependencies:
+
+```sh
+npm install
+```
+
+### Start the production build
+
+Build the React frontend, then start Flask:
+
+```sh
+npm run build
+python app.py
+```
+
+Open <http://127.0.0.1:5000>. Flask serves the built React app and its JSON API.
+The local SQLite database is created at `instance/applytrack.sqlite3` on first
+start.
+
+### Frontend development mode
+
+Start Flask as above in one terminal. In a second terminal, from the project
+directory, start Vite:
+
+```sh
+npm run dev
+```
+
+Open the Vite URL shown in the terminal (normally <http://localhost:5173>).
+Vite proxies `/api` requests to Flask at `http://127.0.0.1:5000`.
+
+Open **Resume settings** to save your resume. From an application's edit page,
+select **Generate AI draft** to create a tailored cover letter and 3-5 resume
+bullet suggestions with Gemini. `GEMINI_API_KEY` must be set before starting
+Flask; the AI provider is only called when generating a draft.
 
 ### Project structure
 
-- `app.py` - Flask app factory, database connection helper, and routes
-- `schema.sql` - applications table definition
-- `templates/` - shared layout, dashboard, settings, and application forms
-- `requirements.txt` - Flask, Gemini, and dotenv dependencies
+- `app.py` - Flask server and JSON API
+- `src/` - React application and styles
+- `schema.sql` - SQLite applications and profile tables
+- `requirements.txt` - Python backend dependencies
+- `package.json` - React and Vite scripts and dependencies
 
 ---
 

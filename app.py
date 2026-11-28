@@ -3,7 +3,7 @@ import sqlite3
 from pathlib import Path
 
 from dotenv import load_dotenv
-from flask import Flask, current_app, flash, g, redirect, render_template, request, url_for
+from flask import Flask, current_app, flash, g, jsonify, redirect, render_template, request, send_from_directory, url_for
 from google import genai
 
 
@@ -34,8 +34,109 @@ def create_app():
         if connection is not None:
             connection.close()
 
+    @app.route("/api/applications")
+    def api_applications():
+        applications = get_db().execute(
+            "SELECT * FROM applications ORDER BY applied_date DESC, created_at DESC"
+        ).fetchall()
+        return jsonify([dict(application) for application in applications])
+
+    @app.post("/api/applications")
+    def api_create_application():
+        application = read_application_json()
+        error = validate_application(application)
+        if error:
+            return jsonify({"error": error}), 400
+        get_db().execute(
+            """INSERT INTO applications
+            (company, role, status, job_description, job_url, applied_date, notes)
+            VALUES (:company, :role, :status, :job_description, :job_url, :applied_date, :notes)""",
+            application,
+        )
+        get_db().commit()
+        application_id = get_db().execute("SELECT last_insert_rowid() AS id").fetchone()["id"]
+        return jsonify(get_application(application_id)), 201
+
+    @app.route("/api/applications/<int:application_id>", methods=("GET", "PUT", "DELETE"))
+    def api_application(application_id):
+        application = get_application(application_id)
+        if application is None:
+            return jsonify({"error": "Application not found"}), 404
+
+        if request.method == "GET":
+            return jsonify(application)
+
+        if request.method == "DELETE":
+            get_db().execute("DELETE FROM applications WHERE id = ?", (application_id,))
+            get_db().commit()
+            return "", 204
+
+        updated_application = read_application_json()
+        error = validate_application(updated_application)
+        if error:
+            return jsonify({"error": error}), 400
+        get_db().execute(
+            """UPDATE applications
+            SET company = :company, role = :role, status = :status,
+                job_description = :job_description, job_url = :job_url,
+                applied_date = :applied_date, notes = :notes,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = :id""",
+            {**updated_application, "id": application_id},
+        )
+        get_db().commit()
+        return jsonify(get_application(application_id))
+
+    @app.route("/api/profile", methods=("GET", "PUT"))
+    def api_profile():
+        if request.method == "GET":
+            return jsonify(get_profile())
+
+        resume_text = (request.get_json(silent=True) or {}).get("resume_text", "").strip()
+        get_db().execute(
+            "UPDATE profile SET resume_text = ? WHERE id = 1", (resume_text,)
+        )
+        get_db().commit()
+        return jsonify(get_profile())
+
+    @app.post("/api/applications/<int:application_id>/draft")
+    def api_draft_application(application_id):
+        application = get_application(application_id)
+        if application is None:
+            return jsonify({"error": "Application not found"}), 404
+
+        profile = get_profile()
+        resume_text = profile["resume_text"].strip()
+        if not resume_text:
+            return jsonify({"error": "Please add your resume in Settings first."}), 400
+
+        prompt = build_draft_prompt(application, resume_text)
+        try:
+            client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
+            response = client.models.generate_content(
+                model="gemini-3.6-flash",
+                contents=prompt,
+            )
+            ai_draft = (response.text or "").strip()
+        except Exception as error:
+            print(f"GEMINI ERROR: {type(error).__name__}: {error}")
+            return jsonify({"error": "Gemini could not create a draft. Please try again."}), 502
+
+        if not ai_draft:
+            return jsonify({"error": "Gemini returned an empty draft. Please try again."}), 502
+
+        get_db().execute(
+            "UPDATE applications SET ai_draft = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            (ai_draft, application_id),
+        )
+        get_db().commit()
+        return jsonify({"ai_draft": ai_draft})
+
     @app.route("/")
     def dashboard():
+        react_index = BASE_DIR / "dist" / "index.html"
+        if react_index.exists():
+            return send_from_directory(BASE_DIR / "dist", "index.html")
         applications = get_db().execute(
             "SELECT * FROM applications ORDER BY applied_date DESC, created_at DESC"
         ).fetchall()
@@ -47,6 +148,10 @@ def create_app():
             grouped_applications=grouped_applications,
             statuses=STATUSES,
         )
+
+    @app.route("/assets/<path:filename>")
+    def react_assets(filename):
+        return send_from_directory(BASE_DIR / "dist" / "assets", filename)
 
     @app.route("/add", methods=("GET", "POST"))
     def add_application():
@@ -150,7 +255,7 @@ Return exactly two clearly labeled sections:
 Use only information supported by the candidate resume. Do not invent experience, employers, or skills.
 """
         try:
-            client = genai.Client(api_key=current_app.config["GEMINI_API_KEY"])
+            client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
             response = client.models.generate_content(
                 model="gemini-3.6-flash",
                 contents=prompt,
@@ -218,6 +323,35 @@ def read_application_form():
         "applied_date": request.form.get("applied_date", "").strip(),
         "notes": request.form.get("notes", "").strip(),
     }
+
+
+def read_application_json():
+    payload = request.get_json(silent=True) or {}
+    return {
+        "company": str(payload.get("company", "")).strip(),
+        "role": str(payload.get("role", "")).strip(),
+        "status": str(payload.get("status", "applied")).strip(),
+        "job_description": str(payload.get("job_description", "")).strip(),
+        "job_url": str(payload.get("job_url", "")).strip(),
+        "applied_date": str(payload.get("applied_date", "")).strip(),
+        "notes": str(payload.get("notes", "")).strip(),
+    }
+
+
+def build_draft_prompt(application, resume_text):
+    return f"""Create application materials for this specific job.
+
+Job description:
+{application['job_description'] or '(No job description provided)'}
+
+Candidate resume:
+{resume_text}
+
+Return exactly two clearly labeled sections:
+1. Tailored Cover Letter: a professional draft in 3-4 short paragraphs.
+2. Resume Bullet Suggestions: 3-5 concise bullet points tailored to this job.
+Use only information supported by the candidate resume. Do not invent experience, employers, or skills.
+"""
 
 
 def validate_application(application):
