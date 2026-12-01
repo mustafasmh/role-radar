@@ -114,7 +114,7 @@ def create_app():
         try:
             client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
             response = client.models.generate_content(
-                model="gemini-3.6-flash",
+                model="gemini-3.5-flash-lite",
                 contents=prompt,
             )
             ai_draft = (response.text or "").strip()
@@ -257,7 +257,7 @@ Use only information supported by the candidate resume. Do not invent experience
         try:
             client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
             response = client.models.generate_content(
-                model="gemini-3.6-flash",
+                model="gemini-3.5-flash-lite",
                 contents=prompt,
             )
             ai_draft = (response.text or "").strip()
