@@ -15,8 +15,6 @@ load_dotenv(BASE_DIR / ".env")
 
 def create_app():
     gemini_api_key = os.environ.get("GEMINI_API_KEY")
-    if not gemini_api_key:
-        raise RuntimeError("GEMINI_API_KEY is missing. Add it to .env before starting ApplyTrack.")
 
     app = Flask(__name__)
     app.config.from_mapping(
@@ -104,6 +102,10 @@ def create_app():
         application = get_application(application_id)
         if application is None:
             return jsonify({"error": "Application not found"}), 404
+        if not current_app.config["GEMINI_API_KEY"]:
+            return jsonify({
+                "error": "Gemini is not configured. Set GEMINI_API_KEY in your hosting environment."
+            }), 503
 
         profile = get_profile()
         resume_text = profile["resume_text"].strip()
@@ -112,7 +114,7 @@ def create_app():
 
         prompt = build_draft_prompt(application, resume_text)
         try:
-            client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
+            client = genai.Client(api_key=current_app.config["GEMINI_API_KEY"])
             response = client.models.generate_content(
                 model="gemini-3.5-flash-lite",
                 contents=prompt,
@@ -234,6 +236,9 @@ def create_app():
         application = get_application(application_id)
         if application is None:
             return "Application not found", 404
+        if not current_app.config["GEMINI_API_KEY"]:
+            flash("Gemini is not configured. Set GEMINI_API_KEY in your hosting environment.", "error")
+            return redirect(url_for("edit_application", application_id=application_id))
 
         profile = get_profile()
         resume_text = profile["resume_text"].strip()
@@ -255,7 +260,7 @@ Return exactly two clearly labeled sections:
 Use only information supported by the candidate resume. Do not invent experience, employers, or skills.
 """
         try:
-            client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
+            client = genai.Client(api_key=current_app.config["GEMINI_API_KEY"])
             response = client.models.generate_content(
                 model="gemini-3.5-flash-lite",
                 contents=prompt,
