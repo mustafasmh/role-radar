@@ -11,8 +11,9 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+from authlib.integrations.flask_client import OAuth
 from dotenv import load_dotenv
-from flask import Flask, current_app, flash, g, jsonify, redirect, render_template, request, send_from_directory, url_for
+from flask import Flask, current_app, flash, g, jsonify, redirect, render_template, request, send_from_directory, session, url_for
 from google import genai
 
 
@@ -31,11 +32,87 @@ def create_app():
     app.config.from_mapping(
         DATABASE=DATABASE,
         GEMINI_API_KEY=gemini_api_key,
-        SECRET_KEY="dev-change-this-in-production",
+        SECRET_KEY=os.environ.get("FLASK_SECRET_KEY", "dev-change-this-in-production"),
+        SESSION_COOKIE_SAMESITE="Lax",
+        SESSION_COOKIE_HTTPONLY=True,
     )
+
+    oauth = OAuth(app)
+    google_client_id = os.environ.get("GOOGLE_CLIENT_ID")
+    google_client_secret = os.environ.get("GOOGLE_CLIENT_SECRET")
+    allowed_email = os.environ.get("ALLOWED_EMAIL", "").strip().lower()
+    if google_client_id and google_client_secret:
+        oauth.register(
+            name="google",
+            client_id=google_client_id,
+            client_secret=google_client_secret,
+            server_metadata_url="https://accounts.google.com/.well-known/openid-configuration",
+            client_kwargs={"scope": "openid email profile"},
+        )
 
     Path(app.config["DATABASE"]).parent.mkdir(exist_ok=True)
     init_db(app)
+
+    @app.before_request
+    def require_login():
+        path = request.path
+        if (
+            path.startswith("/api/auth/")
+            or path.startswith("/assets/")
+            or path.startswith("/static/")
+            or path == "/favicon.ico"
+        ):
+            return None
+        if path == "/" and (BASE_DIR / "dist" / "index.html").exists():
+            return None
+        if not session.get("user"):
+            if path.startswith("/api/"):
+                return jsonify({"error": "Authentication required"}), 401
+            return redirect(url_for("auth_login"))
+
+    @app.get("/api/auth/login")
+    def auth_login():
+        google = oauth.create_client("google")
+        if google is None:
+            return jsonify({"error": "Google OAuth is not configured. Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in .env and restart Flask."}), 500
+        try:
+            redirect_uri = url_for("auth_callback", _external=True)
+            return google.authorize_redirect(redirect_uri, prompt="select_account")
+        except Exception as error:
+            app.logger.exception("Google OAuth login failed")
+            return jsonify({"error": f"Google OAuth login failed: {type(error).__name__}: {error}"}), 500
+
+    @app.get("/api/auth/callback")
+    def auth_callback():
+        google = oauth.create_client("google")
+        if google is None:
+            return jsonify({"error": "Google OAuth is not configured."}), 500
+        try:
+            token = google.authorize_access_token()
+            user_info = token.get("userinfo") or google.userinfo()
+        except Exception as error:
+            app.logger.exception("Google OAuth callback failed")
+            return redirect(f"/?auth_error={type(error).__name__}")
+        email = (user_info.get("email") or "").strip()
+        if allowed_email and email.lower() != allowed_email:
+            session.clear()
+            return redirect("/?auth_error=unauthorized")
+        session["user"] = {
+            "sub": user_info.get("sub"),
+            "email": email,
+            "name": user_info.get("name"),
+            "picture": user_info.get("picture"),
+        }
+        return redirect("/")
+
+    @app.get("/api/auth/me")
+    def auth_me():
+        return jsonify({"user": session.get("user")})
+
+    @app.post("/api/auth/logout")
+    def auth_logout():
+        session.clear()
+        return jsonify({"ok": True})
 
     @app.teardown_appcontext
     def close_db(error=None):

@@ -21,11 +21,17 @@ async function api(path, options = {}) {
   });
   if (response.status === 204) return null;
   const data = await response.json();
-  if (!response.ok) throw new Error(data.error || "Request failed");
+  if (!response.ok) {
+    const error = new Error(data.error || "Request failed");
+    error.status = response.status;
+    throw error;
+  }
   return data;
 }
 
 function App() {
+  const [user, setUser] = useState(null);
+  const [authChecked, setAuthChecked] = useState(false);
   const [applications, setApplications] = useState([]);
   const [profile, setProfile] = useState({ resume_text: "" });
   const [view, setView] = useState("dashboard");
@@ -47,13 +53,53 @@ function App() {
       setProfile(resume);
       setError("");
     } catch (reason) {
+      if (reason.status === 401) {
+        setUser(null);
+        return;
+      }
       setError(reason.message);
     }
   }
 
   useEffect(() => {
-    loadData();
+    const params = new URLSearchParams(window.location.search);
+    const authError = params.get("auth_error");
+    if (authError) {
+      setError(
+        authError === "unauthorized"
+          ? "This Google account is not authorized to access RoleRadar."
+          : `Google sign-in failed (${authError}). Check your Flask terminal and Google OAuth redirect URI.`
+      );
+      window.history.replaceState({}, "", "/");
+    }
+
+    async function checkSession() {
+      try {
+        const data = await api("/api/auth/me");
+        if (data?.user) {
+          setUser(data.user);
+          await loadData();
+        }
+      } catch (reason) {
+        setError(reason.message);
+      } finally {
+        setAuthChecked(true);
+      }
+    }
+
+    checkSession();
   }, []);
+
+  async function logout() {
+    try {
+      await api("/api/auth/logout", { method: "POST" });
+    } catch {
+      // Clear local session state even if the request fails
+    }
+    setUser(null);
+    setView("dashboard");
+    setMessage("");
+  }
 
   function openAdd() {
     setEditing(null);
@@ -169,6 +215,49 @@ function App() {
     }
   }
 
+  if (!authChecked) {
+    return (
+      <div className="app-shell">
+        <header className="topbar">
+          <span className="brand">RoleRadar</span>
+        </header>
+        <main className="auth-main">
+          <div className="panel auth-card">
+            <p className="subtitle">Checking session...</p>
+          </div>
+        </main>
+      </div>
+    );
+  }
+
+  if (!user) {
+    return (
+      <div className="app-shell">
+        <header className="topbar">
+          <span className="brand">RoleRadar</span>
+        </header>
+        <main className="auth-main">
+          <section className="panel auth-card">
+            <p className="eyebrow">Private workspace</p>
+            <h1>Sign in to RoleRadar</h1>
+            <p className="subtitle">
+              Track your job applications and generate tailored resume and cover-letter drafts.
+            </p>
+            {error && (
+              <div className="notice error auth-notice">
+                {error}
+                <button onClick={() => setError("")}>x</button>
+              </div>
+            )}
+            <a className="primary-button google-button" href="/api/auth/login">
+              Sign in with Google
+            </a>
+          </section>
+        </main>
+      </div>
+    );
+  }
+
   return (
     <div className="app-shell">
       <header className="topbar">
@@ -176,6 +265,8 @@ function App() {
         <nav>
           <button className="nav-button" onClick={() => setView("settings")}>Resume settings</button>
           <button className="primary-button" onClick={openAdd}>Add application</button>
+          <span className="user-email" title={user.email}>{user.email}</span>
+          <button className="secondary-button" onClick={logout}>Log out</button>
         </nav>
       </header>
 
@@ -229,7 +320,7 @@ function App() {
               <label htmlFor="resume">Resume text</label>
               <textarea id="resume" rows="20" value={profile.resume_text || ""} onChange={(event) => setProfile({ resume_text: event.target.value })} />
               <div className="form-actions">
-                <button type="button" className="secondary-button" onClick={() => setView("dashboard")}>Cancel</button>
+                <button type="button" className="secondary-button cancel-button" onClick={() => setView("dashboard")}>Cancel</button>
                 <button className="primary-button" disabled={loading}>{loading ? "Saving..." : "Save resume"}</button>
               </div>
             </form>
