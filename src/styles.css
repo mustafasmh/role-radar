@@ -25,26 +25,34 @@ button { cursor: pointer; }
 .nav-button, .secondary-button {
   border: 0;
   background: transparent;
-  color: #475569;
+  color: rgb(71, 85, 105);
   font-weight: 700;
   padding: 10px 12px;
+}
+.nav-button:hover, .secondary-button:hover {
+  border-radius: 9px;
+  color: rgb(91, 105, 125);
+  background-color: rgba(51, 65, 85, 0.1);
 }
 .primary-button {
   border: 0;
   border-radius: 9px;
-  background: #4f46e5;
+  background: rgb(79, 70, 229);
   color: white;
   padding: 10px 16px;
   font-weight: 700;
   box-shadow: 0 2px 8px rgb(79 70 229 / 20%);
 }
 .primary-button:disabled { opacity: .65; cursor: wait; }
+.primary-button:hover {
+  background-color: rgb(99, 90, 249);
+}
 
 main { max-width: 1280px; margin: 0 auto; padding: 32px 24px 64px; }
 .page-heading { display: flex; align-items: end; justify-content: space-between; margin-bottom: 28px; }
 .page-heading h1, .content-column h1 { margin: 4px 0 8px; font-size: 36px; letter-spacing: -.04em; }
 .page-heading p, .subtitle { margin: 0; color: #64748b; }
-.eyebrow { color: #4f46e5 !important; text-transform: uppercase; font-size: 13px; font-weight: 800; letter-spacing: .08em; }
+.eyebrow { color: #4f46e5 !important; text-transform: uppercase; font-size: 14px; font-weight: 800; letter-spacing: .08em; }
 .total { color: #64748b; font-size: 14px; }
 
 .board { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 16px; }
