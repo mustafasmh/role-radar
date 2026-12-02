@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "./styles.css";
 
@@ -34,6 +34,8 @@ function App() {
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [importMessage, setImportMessage] = useState("");
 
   async function loadData() {
     try {
@@ -139,6 +141,34 @@ function App() {
     }
   }
 
+  async function importJobDetails() {
+    if (!form.job_url?.trim()) {
+      setError("Paste a job posting link first.");
+      return;
+    }
+    setImporting(true);
+    setImportMessage("");
+    setError("");
+    try {
+      const imported = await api("/api/import-job", {
+        method: "POST",
+        body: JSON.stringify({ url: form.job_url.trim() }),
+      });
+      setForm((current) => ({
+        ...current,
+        company: imported.company || current.company,
+        role: imported.role || current.role,
+        job_description: imported.job_description || current.job_description,
+        job_url: imported.job_url || current.job_url,
+      }));
+      setImportMessage("Job details imported. Review them before saving.");
+    } catch (reason) {
+      setError(reason.message);
+    } finally {
+      setImporting(false);
+    }
+  }
+
   return (
     <div className="app-shell">
       <header className="topbar">
@@ -233,11 +263,19 @@ function App() {
               </div>
               <Field label="Applied date" name="applied_date" type="date" value={form.applied_date || ""} onChange={(value) => setForm({ ...form, applied_date: value })} />
               <div className="full-width">
-                <Field label="Job posting URL" name="job_url" type="url" value={form.job_url || ""} onChange={(value) => setForm({ ...form, job_url: value })} />
+                <label htmlFor="job_url">Job posting URL</label>
+                <div className="import-row">
+                  <input id="job_url" name="job_url" type="url" value={form.job_url || ""} onChange={(event) => setForm({ ...form, job_url: event.target.value })} />
+                  <button type="button" className="secondary-button import-button" onClick={importJobDetails} disabled={importing || loading}>
+                    {importing ? "Importing..." : "Import from link"}
+                  </button>
+                </div>
+                <p className="field-hint">We’ll try to fill the company, role, and description from the public page.</p>
+                {importMessage && <p className="import-feedback">{importMessage}</p>}
               </div>
               <div className="full-width">
                 <label htmlFor="job_description">Job description</label>
-                <textarea id="job_description" rows="6" value={form.job_description || ""} onChange={(event) => setForm({ ...form, job_description: event.target.value })} />
+                <RichTextEditor id="job_description" value={form.job_description || ""} onChange={(value) => setForm({ ...form, job_description: value })} />
               </div>
               <div className="full-width">
                 <label htmlFor="notes">Notes</label>
@@ -261,6 +299,68 @@ function Field({ label, name, value, onChange, type = "text", required = false }
     <div>
       <label htmlFor={name}>{label}</label>
       <input id={name} name={name} type={type} value={value} onChange={(event) => onChange(event.target.value)} required={required} />
+    </div>
+  );
+}
+
+const RICH_TAGS = new Set(["P", "BR", "STRONG", "B", "EM", "I", "U", "H1", "H2", "H3", "H4", "UL", "OL", "LI", "BLOCKQUOTE", "A"]);
+
+function cleanRichNode(source, destination) {
+  for (const child of source.childNodes) {
+    if (child.nodeType === Node.TEXT_NODE) {
+      destination.appendChild(document.createTextNode(child.nodeValue || ""));
+      continue;
+    }
+    if (child.nodeType !== Node.ELEMENT_NODE) continue;
+    if (!RICH_TAGS.has(child.tagName)) {
+      cleanRichNode(child, destination);
+      continue;
+    }
+    const safe = document.createElement(child.tagName.toLowerCase());
+    if (child.tagName === "A") {
+      try {
+        const url = new URL(child.getAttribute("href") || "");
+        if (url.protocol === "http:" || url.protocol === "https:") safe.href = url.href;
+      } catch {}
+      safe.rel = "noopener noreferrer";
+    }
+    cleanRichNode(child, safe);
+    destination.appendChild(safe);
+  }
+}
+
+function richHtml(value) {
+  const content = String(value || "");
+  if (/<[a-z][^>]*>/i.test(content)) {
+    const parsed = new DOMParser().parseFromString(content, "text/html");
+    const clean = document.createElement("div");
+    cleanRichNode(parsed.body, clean);
+    return clean.innerHTML;
+  }
+  const escaped = content.split("\n").map((line) => line.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")).filter(Boolean);
+  return escaped.map((line) => line.startsWith("• ") || line.startsWith("- ") ? `<p>• ${line.slice(2)}</p>` : `<p>${line}</p>`).join("");
+}
+
+function RichTextEditor({ id, value, onChange }) {
+  const editor = useRef(null);
+  useEffect(() => {
+    if (!editor.current) return;
+    const safe = richHtml(value);
+    if (richHtml(editor.current.innerHTML) !== safe) editor.current.innerHTML = safe;
+  }, [value]);
+
+  return (
+    <div className="rich-editor">
+      <div
+        id={id}
+        ref={editor}
+        className="rich-text-input"
+        contentEditable
+        suppressContentEditableWarning
+        role="textbox"
+        aria-multiline="true"
+        onInput={(event) => onChange(event.currentTarget.innerHTML)}
+      />
     </div>
   );
 }
