@@ -1,0 +1,192 @@
+# RoleRadar
+
+> An AI-powered job application tracker that helps you organize your job search and generate tailored resume and cover-letter drafts for each opportunity.
+
+## 📌 Overview
+
+Job hunting can quickly become messy.
+
+Applications end up scattered across LinkedIn, company websites, emails, spreadsheets, and random notes. On top of that, tailoring a resume and cover letter for every position can take a significant amount of time.
+
+**RoleRadar** is a personal job-search management tool designed to solve that problem.
+
+It combines a job application tracker with AI-assisted document tailoring. Users can save job opportunities, track their application status, and generate customized resume and cover-letter drafts based on a job description and their base resume.
+
+The project was built around a simple idea:
+
+> **If I'm going to apply for dozens of jobs anyway, I might as well build the tool I'm going to use to manage them.**
+
+---
+
+## ✨ Features
+
+### 📋 Job Application Tracking
+
+- Add and manage job applications
+- Store company, role, location, salary, and job posting details
+- Track application status
+- Add notes and follow-up information
+- View applications in an organized dashboard
+
+### 🤖 AI-Powered Tailoring
+
+- Paste a job description into the application
+- Provide a base resume/profile
+- Generate an AI-tailored resume draft
+- Generate a customized cover-letter draft
+- Highlight relevant skills and experience from the candidate's background
+- Keep generated content grounded in the information provided by the user
+
+### 📊 Application Dashboard
+
+- View total applications
+- Track applications by status
+- Monitor interviews and offers
+- Quickly identify applications requiring follow-up
+
+### 🔍 Job Details
+
+Each application can contain:
+
+- Job title
+- Company
+- Location
+- Job posting URL
+- Job description
+- Application date
+- Current status
+- Salary range
+- Notes
+- Follow-up date
+
+---
+
+## 🛠️ Tech Stack
+
+**Frontend**
+
+- React 19
+- HTML / CSS
+- Vite
+
+**Backend**
+
+- Python / Flask
+- JSON REST API
+- JavaScript API calls from React
+
+**Database**
+
+- SQLite for local development
+- Schema compatible with migration to Supabase/Postgres
+
+**AI**
+
+- LLM API
+- Prompt-based resume and cover-letter generation
+
+**Development**
+
+- Git & GitHub
+- VS Code
+- GitHub Copilot
+
+## Run locally
+
+### Requirements
+
+- Python 3
+- Node.js and npm
+- A Gemini API key for AI-generated drafts
+
+### Install
+
+From the project directory, create and activate a Python virtual environment,
+install the backend dependencies, and add your Gemini key to `.env`:
+
+```sh
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+cp .env.example .env
+```
+
+Edit `.env` and replace the example value with your key:
+
+```env
+GEMINI_API_KEY=your-gemini-api-key
+```
+
+Install the frontend dependencies:
+
+```sh
+npm install
+```
+
+### Start the production build
+
+Build the React frontend, then start Flask:
+
+```sh
+npm run build
+python app.py
+```
+
+Open <http://127.0.0.1:5000>. Flask serves the built React app and its JSON API.
+The local SQLite database is created at `instance/applytrack.sqlite3` on first
+start.
+
+### Frontend development mode
+
+Start Flask as above in one terminal. In a second terminal, from the project
+directory, start Vite:
+
+```sh
+npm run dev
+```
+
+Open the Vite URL shown in the terminal (normally <http://localhost:5173>).
+Vite proxies `/api` requests to Flask at `http://127.0.0.1:5000`.
+
+Open **Resume settings** to save your resume. From an application's edit page,
+select **Generate AI draft** to create a tailored cover letter and 3-5 resume
+bullet suggestions with Gemini. `GEMINI_API_KEY` must be set before starting
+Flask; the AI provider is only called when generating a draft.
+
+### Project structure
+
+- `app.py` - Flask server and JSON API
+- `src/` - React application and styles
+- `schema.sql` - SQLite applications and profile tables
+- `requirements.txt` - Python backend dependencies
+- `package.json` - React and Vite scripts and dependencies
+
+---
+
+## 🏗️ How It Works
+
+```text
+                    ┌─────────────────┐
+                    │   Job Posting   │
+                    └────────┬────────┘
+                             │
+                             ▼
+                  ┌─────────────────────┐
+                  │      RoleRadar      │
+                  │                     │
+                  │ Job Details         │
+                  │        +            │
+                  │ Base Resume         │
+                  └──────────┬──────────┘
+                             │
+                             ▼
+                    ┌─────────────────┐
+                    │     LLM API     │
+                    └────────┬────────┘
+                             │
+                   ┌─────────┴─────────┐
+                   ▼                   ▼
+          ┌─────────────────┐ ┌─────────────────┐
+          │ Tailored Resume │ │ Cover Letter    │
+          │      Draft      │ │      Draft      │
+          └─────────────────┘ └─────────────────┘
