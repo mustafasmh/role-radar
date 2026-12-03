@@ -1,5 +1,7 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
+import { CursorEffectLayer, CursorEffectsSettings, useCursorEffects } from "./cursorEffects.jsx";
+import { applicationTimestamp, layoutRadarApplications } from "./radarLayout.js";
 import "./styles.css";
 
 const STATUSES = ["applied", "interviewing", "offer", "rejected", "withdrawn"];
@@ -25,27 +27,10 @@ function statusClass(status) {
   return `status-${STATUSES.includes(status) ? status : "applied"}`;
 }
 
-function applicationTimestamp(application) {
-  const value = application.updated_at || application.created_at;
-  return value ? new Date(`${String(value).replace(" ", "T")}Z`).getTime() || 0 : 0;
-}
-
 function formatSignalTime(application) {
   const timestamp = applicationTimestamp(application);
   if (!timestamp) return "TIME UNKNOWN";
   return new Intl.DateTimeFormat("en", { hour: "2-digit", minute: "2-digit" }).format(timestamp);
-}
-
-function radarPosition(application, status = application.status) {
-  const id = String(application.id || application.role || "");
-  const hash = [...id].reduce((value, char) => (value * 31 + char.charCodeAt(0)) >>> 0, 7);
-  const stage = Math.max(0, STATUSES.indexOf(status));
-  const angle = ((stage * 72 - 90 + (hash % 35) - 17) * Math.PI) / 180;
-  const radius = 20 + (hash % 64);
-  return {
-    left: `${50 + Math.cos(angle) * radius * 0.43}%`,
-    top: `${50 + Math.sin(angle) * radius * 0.43}%`,
-  };
 }
 
 async function api(path, options = {}) {
@@ -81,87 +66,14 @@ function App() {
   const [updatingApplicationIds, setUpdatingApplicationIds] = useState(() => new Set());
   const updatingApplicationIdsRef = useRef(new Set());
   const [radarSignal, setRadarSignal] = useState(null);
+  const { preferences: cursorPreferences, updatePreferences: updateCursorPreferences, resetPreferences: resetCursorPreferences, storageError: cursorStorageError } = useCursorEffects();
+  const activeCursorEffect = cursorPreferences.enabled ? cursorPreferences.effect : "off";
 
   useEffect(() => {
     if (!radarSignal) return undefined;
     const timeout = window.setTimeout(() => setRadarSignal(null), 2600);
     return () => window.clearTimeout(timeout);
   }, [radarSignal]);
-
-  useEffect(() => {
-    const finePointer = window.matchMedia("(hover: hover) and (pointer: fine)");
-    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
-    const rootStyle = document.documentElement.style;
-    const surfaceSelector = ".application-card, .metric-card, .console-panel, .auth-card, .radar-plot";
-    let frame = 0;
-    let activeSurface = null;
-    let pointerX = window.innerWidth * 0.5;
-    let pointerY = window.innerHeight * 0.3;
-    let trailX = pointerX;
-    let trailY = pointerY;
-    let targetX = pointerX;
-    let targetY = pointerY;
-
-    const animatePointer = () => {
-      frame = 0;
-      pointerX += (targetX - pointerX) * 0.2;
-      pointerY += (targetY - pointerY) * 0.2;
-      trailX += (pointerX - trailX) * 0.09;
-      trailY += (pointerY - trailY) * 0.09;
-      rootStyle.setProperty("--pointer-x", `${pointerX}px`);
-      rootStyle.setProperty("--pointer-y", `${pointerY}px`);
-      rootStyle.setProperty("--pointer-trail-x", `${trailX}px`);
-      rootStyle.setProperty("--pointer-trail-y", `${trailY}px`);
-
-      if (activeSurface?.isConnected) {
-        const bounds = activeSurface.getBoundingClientRect();
-        activeSurface.style.setProperty("--spotlight-x", `${pointerX - bounds.left}px`);
-        activeSurface.style.setProperty("--spotlight-y", `${pointerY - bounds.top}px`);
-      }
-
-      if (
-        Math.abs(targetX - pointerX) > 0.25
-        || Math.abs(targetY - pointerY) > 0.25
-        || Math.abs(pointerX - trailX) > 0.25
-        || Math.abs(pointerY - trailY) > 0.25
-      ) {
-        frame = window.requestAnimationFrame(animatePointer);
-      }
-    };
-
-    const trackPointer = (event) => {
-      if (event.pointerType === "touch") return;
-      targetX = event.clientX;
-      targetY = event.clientY;
-      activeSurface = event.target instanceof Element ? event.target.closest(surfaceSelector) : null;
-      if (!frame) frame = window.requestAnimationFrame(animatePointer);
-    };
-
-    const updatePointerTracking = () => {
-      if (finePointer.matches && !reducedMotion.matches) {
-        window.addEventListener("pointermove", trackPointer, { passive: true });
-        return;
-      }
-      window.removeEventListener("pointermove", trackPointer);
-      window.cancelAnimationFrame(frame);
-      frame = 0;
-      activeSurface = null;
-      rootStyle.removeProperty("--pointer-x");
-      rootStyle.removeProperty("--pointer-y");
-      rootStyle.removeProperty("--pointer-trail-x");
-      rootStyle.removeProperty("--pointer-trail-y");
-    };
-
-    updatePointerTracking();
-    finePointer.addEventListener("change", updatePointerTracking);
-    reducedMotion.addEventListener("change", updatePointerTracking);
-    return () => {
-      window.removeEventListener("pointermove", trackPointer);
-      finePointer.removeEventListener("change", updatePointerTracking);
-      reducedMotion.removeEventListener("change", updatePointerTracking);
-      window.cancelAnimationFrame(frame);
-    };
-  }, []);
 
   async function loadData() {
     try {
@@ -424,6 +336,7 @@ function App() {
   if (!authChecked) {
     return (
       <div className="app-shell auth-shell">
+        <CursorEffectLayer effect={activeCursorEffect} />
         <main className="auth-layout auth-loading">
           <span className="brand"><span className="brand-mark">RR</span> ROLE<span>//</span>RADAR</span>
           <div className="auth-loading-state">
@@ -439,6 +352,7 @@ function App() {
   if (!user) {
     return (
       <div className="app-shell auth-shell">
+        <CursorEffectLayer effect={activeCursorEffect} />
         <header className="auth-topbar">
           <span className="brand"><span className="brand-mark">RR</span> ROLE<span>//</span>RADAR</span>
           <span className="mono">CAREER OPERATIONS SYSTEM <span className="build-tag">LOCAL CONSOLE</span></span>
@@ -497,6 +411,7 @@ function App() {
 
   return (
     <div className="app-shell">
+      <CursorEffectLayer effect={activeCursorEffect} />
       <header className="topbar">
         <div className="brand-group">
           <button className="brand" onClick={() => setView("dashboard")} aria-label="RoleRadar command deck">
@@ -710,6 +625,12 @@ function App() {
                 </div>
               </form>
             </div>
+            <CursorEffectsSettings
+              preferences={cursorPreferences}
+              onChange={updateCursorPreferences}
+              onReset={resetCursorPreferences}
+              error={cursorStorageError}
+            />
           </section>
         )}
 
@@ -856,20 +777,63 @@ function RadarPanel({ applications, signal, onSelect }) {
 
 function RadarDisplay({ applications, signal, onSelect, compact = false }) {
   const [hoveredId, setHoveredId] = useState(null);
+  const [plotDiameter, setPlotDiameter] = useState(compact ? 343 : 442);
+  const [activeClusterKey, setActiveClusterKey] = useState(null);
+  const plotRef = useRef(null);
+  useEffect(() => {
+    const plot = plotRef.current;
+    if (!plot) return undefined;
+    const updatePlotDiameter = () => setPlotDiameter(plot.clientWidth);
+    updatePlotDiameter();
+    if (typeof ResizeObserver === "undefined") {
+      window.addEventListener("resize", updatePlotDiameter);
+      return () => window.removeEventListener("resize", updatePlotDiameter);
+    }
+
+    const resizeObserver = new ResizeObserver(updatePlotDiameter);
+    resizeObserver.observe(plot);
+    return () => resizeObserver.disconnect();
+  }, []);
+
+  const placements = useMemo(
+    () => layoutRadarApplications(applications, plotDiameter),
+    [applications, plotDiameter],
+  );
+  const placementById = useMemo(
+    () => new Map(placements.flatMap((placement) => (
+      placement.type === "cluster"
+        ? placement.applications.map((application) => [application.id, placement])
+        : [[placement.application.id, placement]]
+    ))),
+    [placements],
+  );
   const hoveredApplication = applications.find((application) => application.id === hoveredId);
   const signalApplication = applications.find((application) => application.id === signal?.id);
-  const oldSignalPosition = signalApplication && signal?.fromStatus && signal.fromStatus !== signal.status
-    ? radarPosition(signalApplication, signal.fromStatus)
-    : null;
-  const currentSignalPosition = signalApplication ? radarPosition(signalApplication) : null;
-  const hoveredPosition = hoveredApplication ? radarPosition(hoveredApplication) : null;
+  const activeCluster = placements.find((placement) => placement.key === activeClusterKey && placement.type === "cluster");
+  const oldSignalPosition = useMemo(() => {
+    if (!signalApplication || !signal?.fromStatus || signal.fromStatus === signal.status) return null;
+    const previousApplications = applications.map((application) => (
+      application.id === signalApplication.id
+        ? { ...application, status: signal.fromStatus }
+        : application
+    ));
+    const previousPlacements = layoutRadarApplications(previousApplications, plotDiameter);
+    const previousPlacement = previousPlacements.find((placement) => (
+      placement.type === "cluster"
+        ? placement.applications.some((application) => application.id === signalApplication.id)
+        : placement.application.id === signalApplication.id
+    ));
+    return previousPlacement?.point || null;
+  }, [applications, plotDiameter, signal?.fromStatus, signal?.status, signalApplication]);
+  const currentSignalPosition = signalApplication ? placementById.get(signalApplication.id)?.point : null;
+  const hoveredPosition = hoveredApplication ? placementById.get(hoveredApplication.id)?.point : null;
   const tooltipAlignment = hoveredPosition
     ? `${Number.parseFloat(hoveredPosition.left) < 43 ? "is-left" : Number.parseFloat(hoveredPosition.left) > 57 ? "is-right" : "is-center"} ${Number.parseFloat(hoveredPosition.top) > 50 ? "is-above" : "is-below"}`
     : "";
 
   return (
     <div className={`radar-display${compact ? " is-compact" : ""}`} role="group" aria-label="Application status radar">
-      <div className="radar-plot">
+      <div className="radar-plot" ref={plotRef}>
         <svg className="radar-grid" viewBox="0 0 400 400" aria-hidden="true">
           <defs>
             <radialGradient id={compact ? "auth-radar-gradient" : "main-radar-gradient"}>
@@ -900,15 +864,31 @@ function RadarDisplay({ applications, signal, onSelect, compact = false }) {
         </svg>
         <div className="radar-sweep" aria-hidden="true" />
         <div className="radar-sweep-line" aria-hidden="true" />
-        {applications.map((application) => {
-          const point = radarPosition(application);
+        {placements.map((placement) => {
+          if (placement.type === "cluster") {
+            const count = placement.applications.length;
+            return (
+              <button
+                className="radar-blip radar-cluster"
+                key={placement.key}
+                style={placement.point}
+                aria-label={`${count} applications grouped in a radar cluster. Activate to select one.`}
+                aria-expanded={activeClusterKey === placement.key}
+                onClick={() => setActiveClusterKey((current) => current === placement.key ? null : placement.key)}
+              >
+                <span>{count}</span>
+              </button>
+            );
+          }
+
+          const { application } = placement;
           const isSignal = signal?.id === application.id;
           const tone = signal?.status === "offer" ? "is-offer" : signal?.status === "rejected" ? "is-lost" : "";
           return (
             <button
               className={`radar-blip ${statusClass(application.status)}${isSignal ? ` is-pinging ${tone}` : ""}`}
-              key={application.id}
-              style={point}
+              key={placement.key}
+              style={placement.point}
               aria-label={`${application.role} at ${application.company}, ${STATUS_LABELS[application.status] || application.status}`}
               onMouseEnter={() => setHoveredId(application.id)}
               onMouseLeave={() => setHoveredId(null)}
@@ -920,6 +900,31 @@ function RadarDisplay({ applications, signal, onSelect, compact = false }) {
             </button>
           );
         })}
+        {activeCluster && (
+          <div className="radar-cluster-panel" role="dialog" aria-label={`${activeCluster.applications.length} applications in this radar cluster`}>
+            <div className="radar-cluster-heading">
+              <span className="mono">CONTACT CLUSTER · {activeCluster.applications.length}</span>
+              <button type="button" aria-label="Close cluster list" onClick={() => setActiveClusterKey(null)}>×</button>
+            </div>
+            <div className="radar-cluster-list">
+              {activeCluster.applications.map((application) => (
+                <button
+                  type="button"
+                  className="radar-cluster-item"
+                  key={application.id}
+                  onClick={() => {
+                    setActiveClusterKey(null);
+                    onSelect(application);
+                  }}
+                >
+                  <span className={`radar-cluster-status ${statusClass(application.status)}`} />
+                  <span className="radar-cluster-copy"><strong>{application.role}</strong><small>{application.company}</small></span>
+                  <span className="radar-cluster-open" aria-hidden="true">↗</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
         {oldSignalPosition && <span className={`radar-trail ${statusClass(signal.status)}`} key={`trail-${signal.nonce}`} style={oldSignalPosition} aria-hidden="true" />}
         {signal && currentSignalPosition && (
           <span className={`radar-ping ${statusClass(signal.status)} ${signal.kind === "new" ? "is-new" : ""} ${signal.status === "offer" ? "is-offer" : ""} ${signal.status === "rejected" ? "is-lost" : ""}`} key={`ping-${signal.nonce}`} style={currentSignalPosition} aria-hidden="true" />
