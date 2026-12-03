@@ -121,7 +121,9 @@ GEMINI_API_KEY=your-gemini-api-key
 ### Configure Google sign-in
 
 RoleRadar uses Google OAuth and asks Google to show the account chooser at
-sign-in. To enable it:
+sign-in. You can also use **Continue as guest** on the sign-in screen; guest
+sessions use a separate workspace, which is deleted when you log out. To enable
+Google sign-in:
 
 1. In Google Cloud Console, configure the OAuth consent screen. If the app is
    in Testing mode, add your Google account as a test user.

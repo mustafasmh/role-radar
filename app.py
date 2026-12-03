@@ -3,6 +3,7 @@ import ipaddress
 import json
 import os
 import re
+import secrets
 import socket
 import sqlite3
 from html.parser import HTMLParser
@@ -50,7 +51,7 @@ def create_app():
             client_kwargs={"scope": "openid email profile"},
         )
 
-    Path(app.config["DATABASE"]).parent.mkdir(exist_ok=True)
+    Path(app.config["DATABASE"]).parent.mkdir(parents=True, exist_ok=True)
     init_db(app)
 
     @app.before_request
@@ -82,6 +83,23 @@ def create_app():
             app.logger.exception("Google OAuth login failed")
             return jsonify({"error": f"Google OAuth login failed: {type(error).__name__}: {error}"}), 500
 
+    @app.post("/api/auth/guest")
+    def auth_guest():
+        guest_id = secrets.token_hex(16)
+        guest_database = guest_database_path(app.config["DATABASE"], guest_id)
+        guest_database.parent.mkdir(parents=True, exist_ok=True)
+        init_db(app, guest_database)
+
+        session.clear()
+        session["guest_database_id"] = guest_id
+        session["user"] = {
+            "sub": guest_id,
+            "email": "Guest mode",
+            "name": "Guest",
+            "guest": True,
+        }
+        return jsonify({"user": session["user"]})
+
     @app.get("/api/auth/callback")
     def auth_callback():
         google = oauth.create_client("google")
@@ -97,6 +115,7 @@ def create_app():
         if allowed_email and email.lower() != allowed_email:
             session.clear()
             return redirect("/?auth_error=unauthorized")
+        session.pop("guest_database_id", None)
         session["user"] = {
             "sub": user_info.get("sub"),
             "email": email,
@@ -111,7 +130,11 @@ def create_app():
 
     @app.post("/api/auth/logout")
     def auth_logout():
+        guest_id = session.pop("guest_database_id", None)
         session.clear()
+        guest_database = guest_database_path(app.config["DATABASE"], guest_id)
+        if guest_database is not None:
+            guest_database.unlink(missing_ok=True)
         return jsonify({"ok": True})
 
     @app.teardown_appcontext
@@ -391,13 +414,28 @@ Use only information supported by the candidate resume. Do not invent experience
 
 def get_db():
     if "database" not in g:
-        g.database = sqlite3.connect(current_app.config["DATABASE"])
+        database_path = current_app.config["DATABASE"]
+        guest_id = session.get("guest_database_id")
+        if guest_id is not None:
+            guest_database = guest_database_path(database_path, guest_id)
+            if guest_database is None:
+                session.clear()
+                raise RuntimeError("Invalid guest session.")
+            database_path = guest_database
+        g.database = sqlite3.connect(database_path)
         g.database.row_factory = sqlite3.Row
     return g.database
 
 
-def init_db(app):
-    database_path = app.config["DATABASE"]
+def guest_database_path(database, guest_id):
+    if not isinstance(guest_id, str) or re.fullmatch(r"[a-f0-9]{32}", guest_id) is None:
+        return None
+    return Path(database).parent / "guest" / f"{guest_id}.sqlite3"
+
+
+def init_db(app, database_path=None):
+    database_path = database_path or app.config["DATABASE"]
+    Path(database_path).parent.mkdir(parents=True, exist_ok=True)
     with sqlite3.connect(database_path) as connection:
         schema = (BASE_DIR / "schema.sql").read_text()
         connection.executescript(schema)

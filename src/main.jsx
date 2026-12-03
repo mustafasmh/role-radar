@@ -105,6 +105,17 @@ function App() {
     setMessage("");
   }
 
+  async function loginAsGuest() {
+    setError("");
+    try {
+      const data = await api("/api/auth/guest", { method: "POST" });
+      setUser(data.user);
+      await loadData();
+    } catch (reason) {
+      setError(reason.message);
+    }
+  }
+
   function openAdd() {
     setEditing(null);
     setForm(emptyApplication);
@@ -295,6 +306,10 @@ function App() {
             <a className="primary-button google-button" href="/api/auth/login">
               Sign in with Google
             </a>
+            <button className="secondary-button guest-button" onClick={loginAsGuest}>
+              Continue as guest
+            </button>
+            <p className="guest-note">Guest applications are separate from your Google account.</p>
           </section>
         </main>
       </div>
