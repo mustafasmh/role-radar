@@ -56,12 +56,15 @@ main { max-width: 1280px; margin: 0 auto; padding: 32px 24px 64px; }
 .total { color: #64748b; font-size: 14px; }
 
 .board { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 16px; }
-.board-column { min-width: 0; }
+.board-column { min-width: 0; border-radius: 12px; transition: background-color .15s, box-shadow .15s; }
+.board-column.is-drop-target { background: #eef2ff; box-shadow: 0 0 0 2px #a5b4fc; }
 .column-heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
 .column-heading h2 { margin: 0; text-transform: capitalize; font-size: 15px; }
 .column-heading span { border-radius: 999px; background: #e2e8f0; color: #64748b; font-size: 12px; padding: 3px 8px; font-weight: 700; }
 .application-card, .empty-card, .panel { border: 1px solid #e2e8f0; background: white; border-radius: 12px; }
-.application-card { padding: 16px; margin-bottom: 12px; box-shadow: 0 3px 12px rgb(15 23 42 / 4%); }
+.application-card { padding: 16px; margin-bottom: 12px; box-shadow: 0 3px 12px rgb(15 23 42 / 4%); cursor: grab; }
+.application-card:active { cursor: grabbing; }
+.application-card.is-dragging { opacity: .45; }
 .application-card h3 { margin: 0; font-size: 15px; }
 .application-card p { margin: 5px 0 0; color: #64748b; font-size: 14px; }
 .application-card small { display: block; margin-top: 16px; color: #94a3b8; font-size: 12px; }

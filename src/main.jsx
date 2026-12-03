@@ -42,6 +42,10 @@ function App() {
   const [loading, setLoading] = useState(false);
   const [importing, setImporting] = useState(false);
   const [importMessage, setImportMessage] = useState("");
+  const [draggedApplicationId, setDraggedApplicationId] = useState(null);
+  const [dropTargetStatus, setDropTargetStatus] = useState(null);
+  const [updatingApplicationIds, setUpdatingApplicationIds] = useState(() => new Set());
+  const updatingApplicationIdsRef = useRef(new Set());
 
   async function loadData() {
     try {
@@ -148,6 +152,45 @@ function App() {
       setView("dashboard");
     } catch (reason) {
       setError(reason.message);
+    }
+  }
+
+  async function moveApplication(applicationId, status) {
+    const application = applications.find((item) => String(item.id) === String(applicationId));
+    if (!application || application.status === status || updatingApplicationIdsRef.current.has(application.id)) return;
+
+    updatingApplicationIdsRef.current.add(application.id);
+    setUpdatingApplicationIds(new Set(updatingApplicationIdsRef.current));
+    setApplications((current) =>
+      current.map((item) => item.id === application.id ? { ...item, status } : item)
+    );
+    setError("");
+
+    try {
+      const updated = await api(`/api/applications/${application.id}`, {
+        method: "PUT",
+        body: JSON.stringify({
+          company: application.company,
+          role: application.role,
+          status,
+          job_description: application.job_description || "",
+          job_url: application.job_url || "",
+          applied_date: application.applied_date || "",
+          notes: application.notes || "",
+        }),
+      });
+      setApplications((current) =>
+        current.map((item) => item.id === updated.id ? updated : item)
+      );
+      setMessage(`Moved ${application.role} to ${status}.`);
+    } catch (reason) {
+      setApplications((current) =>
+        current.map((item) => item.id === application.id ? { ...item, status: application.status } : item)
+      );
+      setError(reason.message);
+    } finally {
+      updatingApplicationIdsRef.current.delete(application.id);
+      setUpdatingApplicationIds(new Set(updatingApplicationIdsRef.current));
     }
   }
 
@@ -288,12 +331,42 @@ function App() {
               {STATUSES.map((status) => {
                 const items = applications.filter((item) => item.status === status);
                 return (
-                  <div className="board-column" key={status}>
+                  <div
+                    className={`board-column${dropTargetStatus === status ? " is-drop-target" : ""}`}
+                    key={status}
+                    onDragOver={(event) => {
+                      event.preventDefault();
+                      setDropTargetStatus(status);
+                    }}
+                    onDragLeave={(event) => {
+                      if (!event.currentTarget.contains(event.relatedTarget)) setDropTargetStatus(null);
+                    }}
+                    onDrop={(event) => {
+                      event.preventDefault();
+                      const applicationId = event.dataTransfer.getData("text/plain");
+                      setDropTargetStatus(null);
+                      setDraggedApplicationId(null);
+                      if (applicationId) moveApplication(applicationId, status);
+                    }}
+                  >
                     <div className="column-heading">
                       <h2>{status}</h2><span>{items.length}</span>
                     </div>
                     {items.map((application) => (
-                      <article className="application-card" key={application.id}>
+                      <article
+                        className={`application-card${draggedApplicationId === application.id ? " is-dragging" : ""}`}
+                        key={application.id}
+                        draggable={!updatingApplicationIds.has(application.id)}
+                        onDragStart={(event) => {
+                          event.dataTransfer.effectAllowed = "move";
+                          event.dataTransfer.setData("text/plain", String(application.id));
+                          setDraggedApplicationId(application.id);
+                        }}
+                        onDragEnd={() => {
+                          setDraggedApplicationId(null);
+                          setDropTargetStatus(null);
+                        }}
+                      >
                         <h3>{application.role}</h3>
                         <p>{application.company}</p>
                         {application.applied_date && <small>Applied {application.applied_date}</small>}
