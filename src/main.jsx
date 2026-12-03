@@ -89,17 +89,76 @@ function App() {
   }, [radarSignal]);
 
   useEffect(() => {
+    const finePointer = window.matchMedia("(hover: hover) and (pointer: fine)");
+    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const rootStyle = document.documentElement.style;
+    const surfaceSelector = ".application-card, .metric-card, .console-panel, .auth-card, .radar-plot";
     let frame = 0;
-    const trackPointer = (event) => {
-      window.cancelAnimationFrame(frame);
-      frame = window.requestAnimationFrame(() => {
-        document.documentElement.style.setProperty("--pointer-x", `${event.clientX}px`);
-        document.documentElement.style.setProperty("--pointer-y", `${event.clientY}px`);
-      });
+    let activeSurface = null;
+    let pointerX = window.innerWidth * 0.5;
+    let pointerY = window.innerHeight * 0.3;
+    let trailX = pointerX;
+    let trailY = pointerY;
+    let targetX = pointerX;
+    let targetY = pointerY;
+
+    const animatePointer = () => {
+      frame = 0;
+      pointerX += (targetX - pointerX) * 0.2;
+      pointerY += (targetY - pointerY) * 0.2;
+      trailX += (pointerX - trailX) * 0.09;
+      trailY += (pointerY - trailY) * 0.09;
+      rootStyle.setProperty("--pointer-x", `${pointerX}px`);
+      rootStyle.setProperty("--pointer-y", `${pointerY}px`);
+      rootStyle.setProperty("--pointer-trail-x", `${trailX}px`);
+      rootStyle.setProperty("--pointer-trail-y", `${trailY}px`);
+
+      if (activeSurface?.isConnected) {
+        const bounds = activeSurface.getBoundingClientRect();
+        activeSurface.style.setProperty("--spotlight-x", `${pointerX - bounds.left}px`);
+        activeSurface.style.setProperty("--spotlight-y", `${pointerY - bounds.top}px`);
+      }
+
+      if (
+        Math.abs(targetX - pointerX) > 0.25
+        || Math.abs(targetY - pointerY) > 0.25
+        || Math.abs(pointerX - trailX) > 0.25
+        || Math.abs(pointerY - trailY) > 0.25
+      ) {
+        frame = window.requestAnimationFrame(animatePointer);
+      }
     };
-    window.addEventListener("pointermove", trackPointer, { passive: true });
+
+    const trackPointer = (event) => {
+      if (event.pointerType === "touch") return;
+      targetX = event.clientX;
+      targetY = event.clientY;
+      activeSurface = event.target instanceof Element ? event.target.closest(surfaceSelector) : null;
+      if (!frame) frame = window.requestAnimationFrame(animatePointer);
+    };
+
+    const updatePointerTracking = () => {
+      if (finePointer.matches && !reducedMotion.matches) {
+        window.addEventListener("pointermove", trackPointer, { passive: true });
+        return;
+      }
+      window.removeEventListener("pointermove", trackPointer);
+      window.cancelAnimationFrame(frame);
+      frame = 0;
+      activeSurface = null;
+      rootStyle.removeProperty("--pointer-x");
+      rootStyle.removeProperty("--pointer-y");
+      rootStyle.removeProperty("--pointer-trail-x");
+      rootStyle.removeProperty("--pointer-trail-y");
+    };
+
+    updatePointerTracking();
+    finePointer.addEventListener("change", updatePointerTracking);
+    reducedMotion.addEventListener("change", updatePointerTracking);
     return () => {
       window.removeEventListener("pointermove", trackPointer);
+      finePointer.removeEventListener("change", updatePointerTracking);
+      reducedMotion.removeEventListener("change", updatePointerTracking);
       window.cancelAnimationFrame(frame);
     };
   }, []);
@@ -803,6 +862,10 @@ function RadarDisplay({ applications, signal, onSelect, compact = false }) {
     ? radarPosition(signalApplication, signal.fromStatus)
     : null;
   const currentSignalPosition = signalApplication ? radarPosition(signalApplication) : null;
+  const hoveredPosition = hoveredApplication ? radarPosition(hoveredApplication) : null;
+  const tooltipAlignment = hoveredPosition
+    ? `${Number.parseFloat(hoveredPosition.left) < 43 ? "is-left" : Number.parseFloat(hoveredPosition.left) > 57 ? "is-right" : "is-center"} ${Number.parseFloat(hoveredPosition.top) > 50 ? "is-above" : "is-below"}`
+    : "";
 
   return (
     <div className={`radar-display${compact ? " is-compact" : ""}`} role="group" aria-label="Application status radar">
@@ -865,7 +928,7 @@ function RadarDisplay({ applications, signal, onSelect, compact = false }) {
           <div className="radar-empty-center"><span className="radar-center-dot" /><span className="mono">{compact ? "STANDBY" : "AWAITING SIGNAL"}</span></div>
         )}
         {hoveredApplication && (
-          <div className={`radar-tooltip ${statusClass(hoveredApplication.status)}`} style={radarPosition(hoveredApplication)}>
+          <div className={`radar-tooltip ${statusClass(hoveredApplication.status)} ${tooltipAlignment}`} style={hoveredPosition}>
             <span className="mono">{STATUS_LABELS[hoveredApplication.status]?.toUpperCase() || "CONTACT"}</span>
             <strong>{hoveredApplication.role}</strong>
             <small>{hoveredApplication.company}</small>
