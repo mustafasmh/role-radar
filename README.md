@@ -27,6 +27,7 @@ The project was built around a simple idea:
 - Track application status
 - Add notes and follow-up information
 - View applications in an organized dashboard
+- Drag application cards between dashboard stages to update their status
 
 ### 🤖 AI-Powered Tailoring
 
@@ -116,6 +117,37 @@ Edit `.env` and replace the example value with your key:
 ```env
 GEMINI_API_KEY=your-gemini-api-key
 ```
+
+### Configure Google sign-in
+
+RoleRadar uses Google OAuth and asks Google to show the account chooser at
+sign-in. You can also use **Continue as guest** on the sign-in screen; guest
+sessions use a separate workspace, which is deleted when you log out. To enable
+Google sign-in:
+
+1. In Google Cloud Console, configure the OAuth consent screen. If the app is
+   in Testing mode, add your Google account as a test user.
+2. Create an OAuth client ID with application type **Web application**.
+3. Add `http://127.0.0.1:5000` as an authorized JavaScript origin and
+   `http://127.0.0.1:5000/api/auth/callback` as an authorized redirect URI.
+4. Put the client ID and secret in `.env`, and set the allowed account to your
+   Google email:
+
+   ```env
+   GOOGLE_CLIENT_ID=your-client-id
+   GOOGLE_CLIENT_SECRET=your-client-secret
+   ALLOWED_EMAIL=you@example.com
+   ```
+
+   `ALLOWED_EMAIL` restricts this personal workspace to your account. Keep
+   these values private and do not commit `.env`.
+5. Set `FLASK_SECRET_KEY` to a random secret. You can generate one with
+   `python -c "import secrets; print(secrets.token_hex(32))"`.
+
+Restart Flask and open <http://127.0.0.1:5000>. Select **Sign in with Google**
+and choose your account. If you use `localhost` instead of `127.0.0.1`, add
+the matching `http://localhost:5000` origin and callback URI in Google Cloud
+Console too.
 
 Install the frontend dependencies:
 
