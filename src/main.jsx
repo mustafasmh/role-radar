@@ -338,7 +338,11 @@ function App() {
         job_description: imported.job_description || current.job_description,
         job_url: imported.job_url || current.job_url,
       }));
-      setImportMessage("Job details imported. Review them before saving.");
+      setImportMessage(
+        imported.warnings?.length
+          ? `Review the imported details. ${imported.warnings.join(" ")}`
+          : "Job details imported. Review them before saving."
+      );
     } catch (reason) {
       setError(reason.message);
     } finally {
@@ -904,7 +908,7 @@ function Field({ label, name, value, onChange, type = "text", required = false }
   );
 }
 
-const RICH_TAGS = new Set(["P", "BR", "STRONG", "B", "EM", "I", "U", "H1", "H2", "H3", "H4", "UL", "OL", "LI", "BLOCKQUOTE", "A"]);
+const RICH_TAGS = new Set(["P", "BR", "STRONG", "B", "EM", "I", "U", "H1", "H2", "H3", "H4", "H5", "H6", "UL", "OL", "LI", "BLOCKQUOTE", "A"]);
 
 function cleanRichNode(source, destination) {
   for (const child of source.childNodes) {

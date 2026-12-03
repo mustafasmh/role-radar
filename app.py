@@ -1,21 +1,18 @@
 import html
-import ipaddress
-import json
 import os
 import re
 import secrets
-import socket
 import sqlite3
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
-from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from authlib.integrations.flask_client import OAuth
 from dotenv import load_dotenv
 from flask import Flask, current_app, flash, g, jsonify, redirect, render_template, request, send_from_directory, session, url_for
 from google import genai
+from job_importer import JobImportError, import_job_from_url
 
 
 BASE_DIR = Path(__file__).parent
@@ -211,9 +208,13 @@ def create_app():
     @app.post("/api/import-job")
     def api_import_job():
         payload = request.get_json(silent=True) or {}
+        if not isinstance(payload, dict):
+            return jsonify({"error": "Send a job link in a JSON object."}), 400
         job_url = str(payload.get("url", "")).strip()
         try:
             imported = import_job_from_url(job_url)
+        except JobImportError as error:
+            return jsonify({"error": str(error)}), 422
         except ValueError as error:
             return jsonify({"error": str(error)}), 400
         except (HTTPError, URLError, TimeoutError, OSError) as error:
@@ -501,7 +502,7 @@ Use only information supported by the candidate resume. Do not invent experience
 
 
 class RichHtmlSanitizer(HTMLParser):
-    ALLOWED = {"p", "br", "strong", "b", "em", "i", "u", "h1", "h2", "h3", "h4", "ul", "ol", "li", "blockquote", "a"}
+    ALLOWED = {"p", "br", "strong", "b", "em", "i", "u", "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "li", "blockquote", "a"}
     VOID = {"br"}
     SKIP = {"script", "style", "iframe", "object", "svg"}
 
@@ -597,181 +598,6 @@ def plain_text_to_rich_html(value):
     return "".join(output)
 
 
-MAX_JOB_PAGE_BYTES = 1_000_000
-MAX_JOB_DESCRIPTION_CHARS = 12_000
-
-
-def validate_public_url(url):
-    parsed = urlparse(url)
-    if parsed.scheme not in ("http", "https") or not parsed.hostname:
-        raise ValueError("Enter a valid public http or https job link.")
-    if parsed.username or parsed.password:
-        raise ValueError("Links with embedded usernames or passwords are not supported.")
-    if parsed.port and parsed.port not in (80, 443):
-        raise ValueError("Only standard public web links are supported.")
-
-    hostname = parsed.hostname.rstrip(".").lower()
-    if hostname == "localhost" or hostname.endswith(".localhost"):
-        raise ValueError("Enter a public job posting link.")
-    try:
-        addresses = [ipaddress.ip_address(hostname)]
-    except ValueError:
-        try:
-            addresses = [
-                ipaddress.ip_address(info[4][0])
-                for info in socket.getaddrinfo(
-                    hostname,
-                    parsed.port or (443 if parsed.scheme == "https" else 80),
-                    type=socket.SOCK_STREAM,
-                )
-            ]
-        except OSError as error:
-            raise ValueError("The link host could not be reached.") from error
-    if not addresses or any(not address.is_global for address in addresses):
-        raise ValueError("Enter a public job posting link.")
-    return parsed.geturl()
-
-
-class PublicRedirectHandler(HTTPRedirectHandler):
-    def redirect_request(self, request, response, code, message, headers, new_url):
-        validate_public_url(new_url)
-        return super().redirect_request(request, response, code, message, headers, new_url)
-
-
-class JobPageParser(HTMLParser):
-    def __init__(self):
-        super().__init__(convert_charrefs=True)
-        self.title_parts = []
-        self.meta = {}
-        self.json_ld = []
-        self.body_parts = []
-        self.description_parts = []
-        self.description_html_parts = []
-        self._in_title = False
-        self._script_type = ""
-        self._script_parts = []
-        self._skip_tags = []
-        self._tag_stack = []
-        self._capturing_description = False
-        self._description_buffer = []
-        self._description_markup_buffer = []
-
-    def handle_starttag(self, tag, attrs):
-        attrs = dict(attrs)
-        marker = " ".join(
-            str(attrs.get(key, ""))
-            for key in ("class", "id", "data-testid", "data-test", "aria-label")
-        )
-        starts_description = bool(
-            not self._capturing_description
-            and re.search(
-                r"jobsearch-jobdescriptiontext|jobdescription|job[-_]?description(?:[-_](?:content|text|body))?|"
-                r"description__text|jobs-description__content|show-more-less-html__markup",
-                marker,
-                re.IGNORECASE,
-            )
-        )
-        self._tag_stack.append((tag, starts_description))
-        if starts_description:
-            self._capturing_description = True
-            self._description_buffer = []
-            self._description_markup_buffer = []
-        elif self._capturing_description and tag not in ("script", "style", "noscript", "svg"):
-            start_markup = rich_tag_start(tag, list(attrs.items()))
-            if start_markup:
-                self._description_markup_buffer.append(start_markup)
-        if tag == "title":
-            self._in_title = True
-        if tag == "meta":
-            key = (attrs.get("property") or attrs.get("name") or "").lower()
-            if key and attrs.get("content"):
-                self.meta[key] = attrs["content"].strip()
-        if tag == "script":
-            self._script_type = attrs.get("type", "").lower()
-            self._script_parts = []
-        if tag in ("script", "style", "noscript", "svg", "header", "footer", "nav"):
-            self._skip_tags.append(tag)
-        if self._capturing_description and tag in (
-            "address", "article", "blockquote", "br", "dd", "div", "dl", "dt",
-            "h1", "h2", "h3", "h4", "h5", "h6", "li", "ol", "p", "section", "ul",
-        ):
-            if tag == "li":
-                self._description_buffer.append("\n• ")
-            else:
-                self._description_buffer.append("\n")
-
-    def handle_endtag(self, tag):
-        if tag == "title":
-            self._in_title = False
-        if tag == "script":
-            if self._script_type == "application/ld+json":
-                raw = "".join(self._script_parts).strip()
-                if raw:
-                    try:
-                        self.json_ld.append(json.loads(raw))
-                    except json.JSONDecodeError:
-                        pass
-            self._script_type = ""
-            self._script_parts = []
-        if tag in self._skip_tags:
-            self._skip_tags.remove(tag)
-        if self._capturing_description and tag in (
-            "address", "article", "blockquote", "br", "dd", "div", "dl", "dt",
-            "h1", "h2", "h3", "h4", "h5", "h6", "li", "ol", "p", "section", "ul",
-        ):
-            self._description_buffer.append("\n")
-        matching_index = next(
-            (index for index in range(len(self._tag_stack) - 1, -1, -1) if self._tag_stack[index][0] == tag),
-            None,
-        )
-        if matching_index is not None:
-            closed = self._tag_stack[matching_index:]
-            closes_description = any(started_description for _, started_description in closed)
-            if self._capturing_description and not closes_description and tag in RichHtmlSanitizer.ALLOWED and tag != "br":
-                self._description_markup_buffer.append(f"</{tag}>")
-            del self._tag_stack[matching_index:]
-            if closes_description:
-                self._capturing_description = False
-                text = " ".join(self._description_buffer).strip()
-                if text:
-                    self.description_parts.append(text)
-                markup = sanitize_rich_html("".join(self._description_markup_buffer))
-                if markup:
-                    self.description_html_parts.append(markup)
-                self._description_buffer = []
-                self._description_markup_buffer = []
-
-    def handle_data(self, data):
-        cleaned = " ".join(data.split())
-        if self._in_title and cleaned:
-            self.title_parts.append(cleaned)
-        if self._script_type == "application/ld+json":
-            self._script_parts.append(data)
-        if self._capturing_description and not self._skip_tags:
-            self._description_markup_buffer.append(html.escape(data, quote=False))
-        if not self._skip_tags and cleaned:
-            self.body_parts.append(cleaned)
-            if self._capturing_description:
-                if self._description_buffer and not self._description_buffer[-1].endswith((" ", "\n")):
-                    self._description_buffer.append(" ")
-                self._description_buffer.append(cleaned)
-
-
-def find_job_posting(value):
-    if isinstance(value, list):
-        for item in value:
-            found = find_job_posting(item)
-            if found:
-                return found
-    elif isinstance(value, dict):
-        kind = value.get("@type", "")
-        if kind == "JobPosting" or isinstance(kind, list) and "JobPosting" in kind:
-            return value
-        if value.get("@graph"):
-            return find_job_posting(value["@graph"])
-    return None
-
-
 def strip_markup(value):
     if not value:
         return ""
@@ -825,66 +651,6 @@ def normalize_formatted_text(value):
         if line or (compacted and compacted[-1]):
             compacted.append(line)
     return "\n".join(compacted).strip()
-
-
-def import_job_from_url(job_url):
-    job_url = validate_public_url(job_url)
-    opener = build_opener(PublicRedirectHandler())
-    request = Request(
-        job_url,
-        headers={"User-Agent": "RoleRadarJobImporter/1.0", "Accept": "text/html,application/xhtml+xml"},
-    )
-    with opener.open(request, timeout=8) as response:
-        content_type = response.headers.get_content_type()
-        if content_type not in ("text/html", "application/xhtml+xml"):
-            raise ValueError("That link does not point to a readable job webpage.")
-        page = response.read(MAX_JOB_PAGE_BYTES + 1)
-        if len(page) > MAX_JOB_PAGE_BYTES:
-            raise ValueError("The job page is too large to import automatically.")
-        charset = response.headers.get_content_charset() or "utf-8"
-        page_text = page.decode(charset, errors="replace")
-
-    parser = JobPageParser()
-    parser.feed(page_text)
-    if parser._capturing_description:
-        captured_text = " ".join(parser._description_buffer).strip()
-        if captured_text:
-            parser.description_parts.append(captured_text)
-    posting = next((found for item in parser.json_ld if (found := find_job_posting(item))), {})
-    company = posting.get("hiringOrganization") or {}
-    if isinstance(company, dict):
-        company = company.get("name", "")
-    title = (
-        posting.get("title")
-        or parser.meta.get("og:title")
-        or parser.meta.get("twitter:title")
-        or " ".join(parser.title_parts)
-    )
-    description_html = ""
-    if posting.get("description"):
-        description_html = sanitize_rich_html(str(posting["description"]))
-        description = strip_markup(posting["description"])
-    elif parser.description_html_parts:
-        description_html = max(parser.description_html_parts, key=len)
-        description = max(parser.description_parts, key=len, default="")
-    elif parser.description_parts:
-        description = normalize_formatted_text("\n".join(parser.description_parts))
-    else:
-        description = strip_markup(parser.meta.get("description") or parser.meta.get("og:description") or "")
-    title = re.sub(r"\s*[|–—-]\s*(LinkedIn|Indeed)\s*$", "", str(title), flags=re.IGNORECASE).strip()
-    role = title
-    if not company:
-        match = re.search(r"\bat\s+(.+?)(?:\s*[|–—-]\s*(?:LinkedIn|Indeed))?$", role, flags=re.IGNORECASE)
-        if match:
-            company = match.group(1).strip()
-            role = role[:match.start()].strip()
-
-    return {
-        "company": str(company).strip(),
-        "role": role,
-        "job_description": description_html or plain_text_to_rich_html(normalize_formatted_text(description)[:MAX_JOB_DESCRIPTION_CHARS]),
-        "job_url": job_url,
-    }
 
 
 def validate_application(application):

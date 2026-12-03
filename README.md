@@ -185,7 +185,24 @@ select **Generate AI draft** to create a tailored cover letter and 3-5 resume
 bullet suggestions with Gemini. `GEMINI_API_KEY` must be set before starting
 Flask; the AI provider is only called when generating a draft.
 
-### Project structure
+### Import a job link
+
+Paste an individual job posting URL into the application form and select
+**Scan listing**. The importer reads structured job data, common description
+containers, or sections labeled with job headings. Imported headings, bold text,
+and lists are retained; navigation, scripts, and unsafe markup are removed.
+Review the fields before saving. If only a short page summary is available, the
+form warns you. Login pages, security checks, rate limits, and pages needing
+JavaScript may prevent import, including some LinkedIn and Indeed requests.
+The importer does not sign in or bypass those restrictions.
+
+After installing `requirements.txt`, run the extraction and network-error tests:
+
+```sh
+python -m unittest discover -s tests -v
+```
+
+### Project files
 
 - `app.py` - Flask server and JSON API
 - `src/` - React application and styles
