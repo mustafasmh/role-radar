@@ -2,6 +2,8 @@
 
 > An AI-powered job application tracker that helps you organize your job search and generate tailored resume and cover-letter drafts for each opportunity.
 
+**Live site:** [role-radar1.vercel.app](https://role-radar1.vercel.app)
+
 ## 📌 Overview
 
 Job hunting can quickly become messy.
@@ -149,6 +151,34 @@ and choose your account. If you use `localhost` instead of `127.0.0.1`, add
 the matching `http://localhost:5000` origin and callback URI in Google Cloud
 Console too.
 
+### Deploy to Vercel
+
+The Vercel project runs the Flask API as a Python function and serves the Vite
+build from `public/`. A Neon Postgres database provides persistent application
+and profile data; local development continues to use SQLite unless
+`DATABASE_URL` is set.
+Vercel installs the frontend dependencies with `npm ci` as part of the build.
+Local environment files and SQLite data are excluded from deployment uploads.
+
+Configure these production environment variables in the Vercel project:
+
+- `GEMINI_API_KEY`
+- `GOOGLE_CLIENT_ID`
+- `GOOGLE_CLIENT_SECRET`
+- `FLASK_SECRET_KEY` (use a new random value for production)
+- `ALLOWED_EMAIL` (the single Google account permitted to access this private
+  workspace)
+- `DATABASE_URL` (provided by the connected Neon integration)
+
+In Google Cloud Console, add `https://role-radar1.vercel.app` as an authorized
+JavaScript origin and
+`https://role-radar1.vercel.app/api/auth/callback` as an authorized redirect
+URI. The redirect URI must match exactly. After changing OAuth credentials or
+environment variables, redeploy so the new values are applied.
+
+Guest workspaces remain temporary and are removed on logout. Persistent
+application and resume data is stored in Postgres.
+
 Install the frontend dependencies:
 
 ```sh
@@ -207,6 +237,8 @@ python -m unittest discover -s tests -v
 - `app.py` - Flask server and JSON API
 - `src/` - React application and styles
 - `schema.sql` - SQLite applications and profile tables
+- `schema.postgres.sql` - Postgres applications and profile tables
+- `vercel.json` - Vercel Flask function and frontend build configuration
 - `requirements.txt` - Python backend dependencies
 - `package.json` - React and Vite scripts and dependencies
 

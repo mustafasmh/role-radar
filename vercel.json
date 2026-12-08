@@ -1,0 +1,11 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "flask",
+  "buildCommand": "npm ci && npm run build",
+  "outputDirectory": "public",
+  "functions": {
+    "app.py": {
+      "maxDuration": 60
+    }
+  }
+}

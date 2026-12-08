@@ -1,0 +1,6 @@
+.env*
+instance/
+**/instance/
+*.sqlite
+*.sqlite3
+*.db

@@ -3,6 +3,8 @@ import os
 import re
 import secrets
 import sqlite3
+import tempfile
+from contextlib import closing
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -13,6 +15,9 @@ from dotenv import load_dotenv
 from flask import Flask, current_app, flash, g, jsonify, redirect, render_template, request, send_from_directory, session, url_for
 from google import genai
 from job_importer import JobImportError, import_job_from_url
+from psycopg import connect as postgres_connect
+from psycopg.rows import dict_row
+from werkzeug.middleware.proxy_fix import ProxyFix
 
 
 BASE_DIR = Path(__file__).parent
@@ -26,19 +31,34 @@ def create_app():
     if not gemini_api_key:
         raise RuntimeError("GEMINI_API_KEY is missing. Add it to .env before starting ApplyTrack.")
 
+    database_url = os.environ.get("DATABASE_URL")
+    flask_secret_key = os.environ.get("FLASK_SECRET_KEY")
+    allowed_email = os.environ.get("ALLOWED_EMAIL", "").strip().lower()
+    is_deployed_vercel = os.environ.get("VERCEL_ENV") in {"production", "preview"}
+    if is_deployed_vercel:
+        if not database_url:
+            raise RuntimeError("DATABASE_URL is missing. Connect the managed Postgres integration in Vercel.")
+        if not flask_secret_key:
+            raise RuntimeError("FLASK_SECRET_KEY is missing. Configure it in the Vercel project environment.")
+        if os.environ.get("VERCEL_ENV") == "production" and not allowed_email:
+            raise RuntimeError("ALLOWED_EMAIL is missing. Set it to the Google account allowed to access this workspace.")
+
     app = Flask(__name__)
     app.config.from_mapping(
         DATABASE=DATABASE,
+        DATABASE_URL=database_url,
         GEMINI_API_KEY=gemini_api_key,
-        SECRET_KEY=os.environ.get("FLASK_SECRET_KEY", "dev-change-this-in-production"),
+        SECRET_KEY=flask_secret_key or "dev-change-this-in-production",
         SESSION_COOKIE_SAMESITE="Lax",
         SESSION_COOKIE_HTTPONLY=True,
+        SESSION_COOKIE_SECURE=is_deployed_vercel,
     )
+    if is_deployed_vercel:
+        app.wsgi_app = ProxyFix(app.wsgi_app, x_proto=1, x_host=1)
 
     oauth = OAuth(app)
     google_client_id = os.environ.get("GOOGLE_CLIENT_ID")
     google_client_secret = os.environ.get("GOOGLE_CLIENT_SECRET")
-    allowed_email = os.environ.get("ALLOWED_EMAIL", "").strip().lower()
     if google_client_id and google_client_secret:
         oauth.register(
             name="google",
@@ -48,7 +68,8 @@ def create_app():
             client_kwargs={"scope": "openid email profile"},
         )
 
-    Path(app.config["DATABASE"]).parent.mkdir(parents=True, exist_ok=True)
+    if not database_url:
+        Path(app.config["DATABASE"]).parent.mkdir(parents=True, exist_ok=True)
     init_db(app)
 
     @app.before_request
@@ -61,7 +82,7 @@ def create_app():
             or path == "/favicon.ico"
         ):
             return None
-        if path == "/" and (BASE_DIR / "dist" / "index.html").exists():
+        if path == "/" and (BASE_DIR / "public" / "index.html").exists():
             return None
         if not session.get("user"):
             if path.startswith("/api/"):
@@ -83,7 +104,9 @@ def create_app():
     @app.post("/api/auth/guest")
     def auth_guest():
         guest_id = secrets.token_hex(16)
-        guest_database = guest_database_path(app.config["DATABASE"], guest_id)
+        guest_database = guest_database_path(
+            app.config["DATABASE_URL"] or app.config["DATABASE"], guest_id
+        )
         guest_database.parent.mkdir(parents=True, exist_ok=True)
         init_db(app, guest_database)
 
@@ -129,7 +152,9 @@ def create_app():
     def auth_logout():
         guest_id = session.pop("guest_database_id", None)
         session.clear()
-        guest_database = guest_database_path(app.config["DATABASE"], guest_id)
+        guest_database = guest_database_path(
+            app.config["DATABASE_URL"] or app.config["DATABASE"], guest_id
+        )
         if guest_database is not None:
             guest_database.unlink(missing_ok=True)
         return jsonify({"ok": True})
@@ -153,14 +178,15 @@ def create_app():
         error = validate_application(application)
         if error:
             return jsonify({"error": error}), 400
-        get_db().execute(
+        application_cursor = get_db().execute(
             """INSERT INTO applications
             (company, role, status, job_description, job_url, applied_date, notes)
-            VALUES (:company, :role, :status, :job_description, :job_url, :applied_date, :notes)""",
+            VALUES (:company, :role, :status, :job_description, :job_url, :applied_date, :notes)
+            RETURNING id""",
             application,
         )
+        application_id = application_cursor.fetchone()["id"]
         get_db().commit()
-        application_id = get_db().execute("SELECT last_insert_rowid() AS id").fetchone()["id"]
         return jsonify(get_application(application_id)), 201
 
     @app.route("/api/applications/<int:application_id>", methods=("GET", "PUT", "DELETE"))
@@ -266,9 +292,9 @@ def create_app():
 
     @app.route("/")
     def dashboard():
-        react_index = BASE_DIR / "dist" / "index.html"
+        react_index = BASE_DIR / "public" / "index.html"
         if react_index.exists():
-            return send_from_directory(BASE_DIR / "dist", "index.html")
+            return send_from_directory(BASE_DIR / "public", "index.html")
         applications = get_db().execute(
             "SELECT * FROM applications ORDER BY applied_date DESC, created_at DESC"
         ).fetchall()
@@ -283,7 +309,7 @@ def create_app():
 
     @app.route("/assets/<path:filename>")
     def react_assets(filename):
-        return send_from_directory(BASE_DIR / "dist" / "assets", filename)
+        return send_from_directory(BASE_DIR / "public" / "assets", filename)
 
     @app.route("/add", methods=("GET", "POST"))
     def add_application():
@@ -418,34 +444,82 @@ def get_db():
         database_path = current_app.config["DATABASE"]
         guest_id = session.get("guest_database_id")
         if guest_id is not None:
-            guest_database = guest_database_path(database_path, guest_id)
+            guest_database = guest_database_path(
+                current_app.config["DATABASE_URL"] or database_path, guest_id
+            )
             if guest_database is None:
                 session.clear()
                 raise RuntimeError("Invalid guest session.")
             database_path = guest_database
-        g.database = sqlite3.connect(database_path)
-        g.database.row_factory = sqlite3.Row
+            connection = sqlite3.connect(database_path)
+            connection.row_factory = sqlite3.Row
+            g.database = DatabaseConnection(connection)
+        elif current_app.config["DATABASE_URL"]:
+            connection = postgres_connect(
+                current_app.config["DATABASE_URL"],
+                row_factory=dict_row,
+            )
+            g.database = DatabaseConnection(connection, postgres=True)
+        else:
+            connection = sqlite3.connect(database_path)
+            connection.row_factory = sqlite3.Row
+            g.database = DatabaseConnection(connection)
     return g.database
+
+
+class DatabaseConnection:
+    def __init__(self, connection, postgres=False):
+        self.connection = connection
+        self.postgres = postgres
+
+    def execute(self, query, parameters=()):
+        if self.postgres:
+            query = re.sub(r"(?<!:):([A-Za-z_]\w*)", r"%(\1)s", query)
+            query = query.replace("?", "%s")
+        return self.connection.execute(query, parameters)
+
+    def commit(self):
+        return self.connection.commit()
+
+    def close(self):
+        return self.connection.close()
 
 
 def guest_database_path(database, guest_id):
     if not isinstance(guest_id, str) or re.fullmatch(r"[a-f0-9]{32}", guest_id) is None:
         return None
-    return Path(database).parent / "guest" / f"{guest_id}.sqlite3"
+    if "://" in str(database):
+        directory = Path(tempfile.gettempdir()) / "role-radar" / "guest"
+    else:
+        directory = Path(database).parent / "guest"
+    return directory / f"{guest_id}.sqlite3"
 
 
 def init_db(app, database_path=None):
     database_path = database_path or app.config["DATABASE"]
+    database_url = app.config["DATABASE_URL"] if database_path == app.config["DATABASE"] else None
+    if database_url:
+        schema = (BASE_DIR / "schema.postgres.sql").read_text()
+        with postgres_connect(database_url) as connection:
+            for statement in schema.split(";"):
+                if statement.strip():
+                    connection.execute(statement)
+            connection.execute(
+                "ALTER TABLE applications ADD COLUMN IF NOT EXISTS ai_draft TEXT"
+            )
+        return
+
     Path(database_path).parent.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(database_path) as connection:
-        schema = (BASE_DIR / "schema.sql").read_text()
-        connection.executescript(schema)
-        application_columns = {
-            row[1]
-            for row in connection.execute("PRAGMA table_info(applications)")
-        }
-        if "ai_draft" not in application_columns:
-            connection.execute("ALTER TABLE applications ADD COLUMN ai_draft TEXT")
+    with closing(sqlite3.connect(database_path)) as connection:
+        with connection:
+            schema = (BASE_DIR / "schema.sql").read_text()
+            connection.executescript(schema)
+            application_columns = {
+                row[1]
+                for row in connection.execute("PRAGMA table_info(applications)")
+            }
+            if "ai_draft" not in application_columns:
+                connection.execute("ALTER TABLE applications ADD COLUMN ai_draft TEXT")
 
 
 def get_application(application_id):
@@ -467,7 +541,7 @@ def read_application_form():
         "status": request.form.get("status", "applied").strip(),
         "job_description": sanitize_rich_html(request.form.get("job_description", "").strip()),
         "job_url": request.form.get("job_url", "").strip(),
-        "applied_date": request.form.get("applied_date", "").strip(),
+        "applied_date": request.form.get("applied_date", "").strip() or None,
         "notes": request.form.get("notes", "").strip(),
     }
 
@@ -480,7 +554,7 @@ def read_application_json():
         "status": str(payload.get("status", "applied")).strip(),
         "job_description": sanitize_rich_html(str(payload.get("job_description", "")).strip()),
         "job_url": str(payload.get("job_url", "")).strip(),
-        "applied_date": str(payload.get("applied_date", "")).strip(),
+        "applied_date": str(payload.get("applied_date") or "").strip() or None,
         "notes": str(payload.get("notes", "")).strip(),
     }
 

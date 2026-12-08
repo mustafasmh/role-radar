@@ -4,4 +4,7 @@ instance/*.sqlite3
 .venv/
 .env
 node_modules/
+.vercel
+.env.local
 dist/
+public/

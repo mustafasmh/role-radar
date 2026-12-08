@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { CursorEffectLayer, CursorEffectsSettings, useCursorEffects } from "./cursorEffects.jsx";
 import { applicationTimestamp, layoutRadarApplications } from "./radarLayout.js";
+import { parseApiResponse } from "./api.js";
 import "./styles.css";
 
 const STATUSES = ["applied", "interviewing", "offer", "rejected", "withdrawn"];
@@ -38,14 +39,7 @@ async function api(path, options = {}) {
     headers: { "Content-Type": "application/json", ...(options.headers || {}) },
     ...options,
   });
-  if (response.status === 204) return null;
-  const data = await response.json();
-  if (!response.ok) {
-    const error = new Error(data.error || "Request failed");
-    error.status = response.status;
-    throw error;
-  }
-  return data;
+  return parseApiResponse(response);
 }
 
 function App() {
