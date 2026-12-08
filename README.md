@@ -1,5 +1,7 @@
 # RoleRadar
 
+[![Tests](https://github.com/mustafasmh/role-radar/actions/workflows/tests.yml/badge.svg)](https://github.com/mustafasmh/role-radar/actions/workflows/tests.yml)
+
 > An AI-powered job application tracker that helps you organize your job search and generate tailored resume and cover-letter drafts for each opportunity.
 
 **Live site:** [role-radar1.vercel.app](https://role-radar1.vercel.app)
@@ -81,7 +83,7 @@ Each application can contain:
 **Database**
 
 - SQLite for local development
-- Schema compatible with migration to Supabase/Postgres
+- Neon Postgres for persistent production data
 
 **AI**
 
@@ -93,6 +95,23 @@ Each application can contain:
 - Git & GitHub
 - VS Code
 - GitHub Copilot
+
+## Product decisions
+
+- **Guest mode is temporary and isolated.** It gives visitors a way to try the
+  app without creating an account; each guest gets a separate SQLite workspace
+  that is deleted on logout. The trade-off is that guest data is not persistent.
+- **Job import scans, but does not scrape through access controls.** It extracts
+  details from a submitted listing and lets users review them, but does not sign
+  in or bypass blocks. This keeps the feature useful without promising coverage
+  for sites that require JavaScript or authentication.
+- **AI drafting is user-initiated and grounded.** RoleRadar sends the resume
+  text and job details to Gemini only when the user requests a draft, with
+  instructions not to invent experience. This trades an external model call
+  (and its data-sharing implications) for tailored first drafts.
+- **Persistent access is intentionally narrow.** Google sign-in is restricted
+  to the configured account while guest mode remains available. This suits a
+  personal workspace, but is not a multi-user account or permissions model.
 
 ## Run locally
 
@@ -195,7 +214,7 @@ python app.py
 ```
 
 Open <http://127.0.0.1:5000>. Flask serves the built React app and its JSON API.
-The local SQLite database is created at `instance/applytrack.sqlite3` on first
+The local SQLite database is created at `instance/roleradar.sqlite3` on first
 start.
 
 ### Frontend development mode
@@ -226,10 +245,12 @@ form warns you. Login pages, security checks, rate limits, and pages needing
 JavaScript may prevent import, including some LinkedIn and Indeed requests.
 The importer does not sign in or bypass those restrictions.
 
-After installing `requirements.txt`, run the extraction and network-error tests:
+After installing Python and Node dependencies (`pip install -r requirements.txt`
+and `npm ci`), run the backend and frontend tests:
 
 ```sh
 python -m unittest discover -s tests -v
+npm test
 ```
 
 ### Project files

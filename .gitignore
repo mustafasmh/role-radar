@@ -1,6 +1,6 @@
 __pycache__/
 *.py[cod]
-instance/*.sqlite3
+instance/
 .venv/
 .env
 node_modules/
