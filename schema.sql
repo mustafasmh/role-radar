@@ -1,5 +1,6 @@
 CREATE TABLE IF NOT EXISTS applications (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id TEXT NOT NULL DEFAULT 'legacy',
     company TEXT NOT NULL,
     role TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'applied',
@@ -18,3 +19,8 @@ CREATE TABLE IF NOT EXISTS profile (
     resume_text TEXT NOT NULL DEFAULT ''
 );
 INSERT OR IGNORE INTO profile (id, resume_text) VALUES (1, '');
+
+CREATE TABLE IF NOT EXISTS user_profiles (
+    user_id TEXT PRIMARY KEY,
+    resume_text TEXT NOT NULL DEFAULT ''
+);

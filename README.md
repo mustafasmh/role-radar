@@ -109,9 +109,9 @@ Each application can contain:
   text and job details to Gemini only when the user requests a draft, with
   instructions not to invent experience. This trades an external model call
   (and its data-sharing implications) for tailored first drafts.
-- **Persistent access is intentionally narrow.** Google sign-in is restricted
-  to the configured account while guest mode remains available. This suits a
-  personal workspace, but is not a multi-user account or permissions model.
+- **Persistent workspaces are per Google account.** Each Google account gets a
+  separate applications list and resume profile. Guest workspaces remain
+  temporary and isolated.
 
 ## Run locally
 
@@ -151,8 +151,8 @@ Google sign-in:
 2. Create an OAuth client ID with application type **Web application**.
 3. Add `http://127.0.0.1:5000` as an authorized JavaScript origin and
    `http://127.0.0.1:5000/api/auth/callback` as an authorized redirect URI.
-4. Put the client ID and secret in `.env`, and set the allowed account to your
-   Google email:
+4. Put the client ID and secret in `.env`. Set `ALLOWED_EMAIL` to the Google
+   email that owns any existing personal workspace data:
 
    ```env
    GOOGLE_CLIENT_ID=your-client-id
@@ -160,8 +160,9 @@ Google sign-in:
    ALLOWED_EMAIL=you@example.com
    ```
 
-   `ALLOWED_EMAIL` restricts this personal workspace to your account. Keep
-   these values private and do not commit `.env`.
+   `ALLOWED_EMAIL` is used only to preserve and migrate the pre-existing
+   single-user workspace to that Google account. Other Google accounts receive
+   separate workspaces. Keep these values private and do not commit `.env`.
 5. Set `FLASK_SECRET_KEY` to a random secret. You can generate one with
    `python -c "import secrets; print(secrets.token_hex(32))"`.
 
@@ -185,8 +186,8 @@ Configure these production environment variables in the Vercel project:
 - `GOOGLE_CLIENT_ID`
 - `GOOGLE_CLIENT_SECRET`
 - `FLASK_SECRET_KEY` (use a new random value for production)
-- `ALLOWED_EMAIL` (the single Google account permitted to access this private
-  workspace)
+- `ALLOWED_EMAIL` (the Google account that owns any existing single-user data;
+  other Google accounts get separate workspaces)
 - `DATABASE_URL` (provided by the connected Neon integration)
 
 In Google Cloud Console, add `https://role-radar1.vercel.app` as an authorized
@@ -196,7 +197,9 @@ URI. The redirect URI must match exactly. After changing OAuth credentials or
 environment variables, redeploy so the new values are applied.
 
 Guest workspaces remain temporary and are removed on logout. Persistent
-application and resume data is stored in Postgres.
+application and resume data is stored in Postgres and isolated per Google
+account. If the Google OAuth consent screen is in Testing mode, add each
+person's account as a test user in Google Cloud Console.
 
 Install the frontend dependencies:
 

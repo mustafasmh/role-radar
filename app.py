@@ -41,7 +41,7 @@ def create_app():
         if not flask_secret_key:
             raise RuntimeError("FLASK_SECRET_KEY is missing. Configure it in the Vercel project environment.")
         if os.environ.get("VERCEL_ENV") == "production" and not allowed_email:
-            raise RuntimeError("ALLOWED_EMAIL is missing. Set it to the Google account allowed to access this workspace.")
+            raise RuntimeError("ALLOWED_EMAIL is missing. Set it to the Google account that owns the existing workspace.")
 
     app = Flask(__name__)
     app.config.from_mapping(
@@ -118,6 +118,12 @@ def create_app():
             "name": "Guest",
             "guest": True,
         }
+        get_db().execute(
+            "INSERT INTO user_profiles (user_id, resume_text) VALUES (?, '') "
+            "ON CONFLICT (user_id) DO NOTHING",
+            (guest_id,),
+        )
+        get_db().commit()
         return jsonify({"user": session["user"]})
 
     @app.get("/api/auth/callback")
@@ -132,16 +138,23 @@ def create_app():
             app.logger.exception("Google OAuth callback failed")
             return redirect(f"/?auth_error={type(error).__name__}")
         email = (user_info.get("email") or "").strip()
-        if allowed_email and email.lower() != allowed_email:
+        user_id = str(user_info.get("sub") or "").strip()
+        if not email or not user_id:
             session.clear()
-            return redirect("/?auth_error=unauthorized")
+            return redirect("/?auth_error=invalid_user_info")
         session.pop("guest_database_id", None)
         session["user"] = {
-            "sub": user_info.get("sub"),
+            "sub": user_id,
             "email": email,
             "name": user_info.get("name"),
             "picture": user_info.get("picture"),
         }
+        if (
+            allowed_email
+            and email.lower() == allowed_email
+            and user_info.get("email_verified") is True
+        ):
+            adopt_legacy_workspace(user_id)
         return redirect("/")
 
     @app.get("/api/auth/me")
@@ -168,7 +181,10 @@ def create_app():
     @app.route("/api/applications")
     def api_applications():
         applications = get_db().execute(
-            "SELECT * FROM applications ORDER BY applied_date DESC, created_at DESC"
+            "SELECT id, company, role, status, job_description, job_url, applied_date, "
+            "notes, ai_draft, created_at, updated_at FROM applications WHERE user_id = ? "
+            "ORDER BY applied_date DESC, created_at DESC",
+            (current_user_id(),),
         ).fetchall()
         return jsonify([dict(application) for application in applications])
 
@@ -180,10 +196,10 @@ def create_app():
             return jsonify({"error": error}), 400
         application_cursor = get_db().execute(
             """INSERT INTO applications
-            (company, role, status, job_description, job_url, applied_date, notes)
-            VALUES (:company, :role, :status, :job_description, :job_url, :applied_date, :notes)
+            (user_id, company, role, status, job_description, job_url, applied_date, notes)
+            VALUES (:user_id, :company, :role, :status, :job_description, :job_url, :applied_date, :notes)
             RETURNING id""",
-            application,
+            {**application, "user_id": current_user_id()},
         )
         application_id = application_cursor.fetchone()["id"]
         get_db().commit()
@@ -199,7 +215,10 @@ def create_app():
             return jsonify(application)
 
         if request.method == "DELETE":
-            get_db().execute("DELETE FROM applications WHERE id = ?", (application_id,))
+            get_db().execute(
+                "DELETE FROM applications WHERE id = ? AND user_id = ?",
+                (application_id, current_user_id()),
+            )
             get_db().commit()
             return "", 204
 
@@ -213,8 +232,12 @@ def create_app():
                 job_description = :job_description, job_url = :job_url,
                 applied_date = :applied_date, notes = :notes,
                 updated_at = CURRENT_TIMESTAMP
-            WHERE id = :id""",
-            {**updated_application, "id": application_id},
+            WHERE id = :id AND user_id = :user_id""",
+            {
+                **updated_application,
+                "id": application_id,
+                "user_id": current_user_id(),
+            },
         )
         get_db().commit()
         return jsonify(get_application(application_id))
@@ -226,7 +249,9 @@ def create_app():
 
         resume_text = (request.get_json(silent=True) or {}).get("resume_text", "").strip()
         get_db().execute(
-            "UPDATE profile SET resume_text = ? WHERE id = 1", (resume_text,)
+            "INSERT INTO user_profiles (user_id, resume_text) VALUES (?, ?) "
+            "ON CONFLICT (user_id) DO UPDATE SET resume_text = excluded.resume_text",
+            (current_user_id(), resume_text),
         )
         get_db().commit()
         return jsonify(get_profile())
@@ -284,8 +309,9 @@ def create_app():
             return jsonify({"error": "Gemini returned an empty draft. Please try again."}), 502
 
         get_db().execute(
-            "UPDATE applications SET ai_draft = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-            (ai_draft, application_id),
+            "UPDATE applications SET ai_draft = ?, updated_at = CURRENT_TIMESTAMP "
+            "WHERE id = ? AND user_id = ?",
+            (ai_draft, application_id, current_user_id()),
         )
         get_db().commit()
         return jsonify({"ai_draft": ai_draft})
@@ -329,6 +355,31 @@ def get_db():
     return g.database
 
 
+def current_user_id():
+    user = session.get("user") or {}
+    user_id = user.get("sub")
+    if not isinstance(user_id, str) or not user_id:
+        raise RuntimeError("Authenticated session is missing its user ID.")
+    return user_id
+
+
+def adopt_legacy_workspace(user_id):
+    database = get_db()
+    database.execute(
+        "UPDATE applications SET user_id = ? WHERE user_id = 'legacy'",
+        (user_id,),
+    )
+    database.execute(
+        "INSERT INTO user_profiles (user_id, resume_text) "
+        "SELECT ?, resume_text FROM user_profiles WHERE user_id = 'legacy' "
+        "ON CONFLICT (user_id) DO NOTHING",
+        (user_id,),
+    )
+    database.execute("DELETE FROM user_profiles WHERE user_id = 'legacy'")
+    database.execute("UPDATE profile SET resume_text = '' WHERE id = 1")
+    database.commit()
+
+
 class DatabaseConnection:
     def __init__(self, connection, postgres=False):
         self.connection = connection
@@ -367,8 +418,21 @@ def init_db(app, database_path=None):
                 if statement.strip():
                     connection.execute(statement)
             connection.execute(
+                "ALTER TABLE applications ADD COLUMN IF NOT EXISTS "
+                "user_id TEXT NOT NULL DEFAULT 'legacy'"
+            )
+            connection.execute(
                 "ALTER TABLE applications ADD COLUMN IF NOT EXISTS ai_draft TEXT"
             )
+            legacy_profile = connection.execute(
+                "SELECT resume_text FROM profile WHERE id = 1"
+            ).fetchone()
+            if legacy_profile:
+                connection.execute(
+                    "INSERT INTO user_profiles (user_id, resume_text) "
+                    "VALUES ('legacy', %s) ON CONFLICT (user_id) DO NOTHING",
+                    (legacy_profile[0],),
+                )
         return
 
     Path(database_path).parent.mkdir(parents=True, exist_ok=True)
@@ -382,18 +446,37 @@ def init_db(app, database_path=None):
             }
             if "ai_draft" not in application_columns:
                 connection.execute("ALTER TABLE applications ADD COLUMN ai_draft TEXT")
+            if "user_id" not in application_columns:
+                connection.execute(
+                    "ALTER TABLE applications ADD COLUMN user_id TEXT NOT NULL DEFAULT 'legacy'"
+                )
+            legacy_profile = connection.execute(
+                "SELECT resume_text FROM profile WHERE id = 1"
+            ).fetchone()
+            if legacy_profile:
+                connection.execute(
+                    "INSERT INTO user_profiles (user_id, resume_text) "
+                    "VALUES ('legacy', ?) ON CONFLICT (user_id) DO NOTHING",
+                    (legacy_profile[0],),
+                )
 
 
 def get_application(application_id):
     application = get_db().execute(
-        "SELECT * FROM applications WHERE id = ?", (application_id,)
+        "SELECT id, company, role, status, job_description, job_url, applied_date, "
+        "notes, ai_draft, created_at, updated_at FROM applications "
+        "WHERE id = ? AND user_id = ?",
+        (application_id, current_user_id()),
     ).fetchone()
     return dict(application) if application else None
 
 
 def get_profile():
-    profile = get_db().execute("SELECT * FROM profile WHERE id = 1").fetchone()
-    return dict(profile)
+    profile = get_db().execute(
+        "SELECT resume_text FROM user_profiles WHERE user_id = ?",
+        (current_user_id(),),
+    ).fetchone()
+    return dict(profile) if profile else {"resume_text": ""}
 
 
 def read_application_json():

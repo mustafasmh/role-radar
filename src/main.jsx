@@ -91,11 +91,7 @@ function App() {
     const params = new URLSearchParams(window.location.search);
     const authError = params.get("auth_error");
     if (authError) {
-      setError(
-        authError === "unauthorized"
-          ? "This Google account is not authorized to access RoleRadar."
-          : `Google sign-in failed (${authError}). Check your Flask terminal and Google OAuth redirect URI.`
-      );
+      setError(`Google sign-in failed (${authError}). Check your Flask terminal and Google OAuth redirect URI.`);
       window.history.replaceState({}, "", "/");
     }
 
